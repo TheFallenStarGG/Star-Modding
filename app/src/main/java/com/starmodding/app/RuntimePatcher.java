@@ -2,50 +2,24 @@ package com.starmodding.app;
 
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
+import android.system.ErrnoException;
+import android.system.Os;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
-import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.zip.CRC32;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
-import java.util.zip.ZipOutputStream;
 
 final class RuntimePatcher {
-    private static final int ALIGNMENT = 16384;
-
-    private static final class Counter extends FilterOutputStream {
-        long count;
-
-        Counter(OutputStream out) {
-            super(out);
-        }
-
-        @Override
-        public void write(int b) throws IOException {
-            out.write(b);
-            count++;
-        }
-
-        @Override
-        public void write(byte[] b, int offset, int length) throws IOException {
-            out.write(b, offset, length);
-            count += length;
-        }
-    }
+    private static final String BLOB = "libassemblies.arm64-v8a.blob.so";
 
     static String loader = "not found";
 
@@ -59,7 +33,7 @@ final class RuntimePatcher {
                 ? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8) : "none";
         String maps = new String(Files.readAllBytes(new File("/proc/self/maps").toPath()), StandardCharsets.UTF_8);
         return "Runtime files replaced: " + count
-                + "\nPatched runtime in use: " + (maps.contains("runtime.apk") ? "yes" : "no")
+                + "\nPatched runtime in use: " + (maps.contains("code_cache/runtime/" + BLOB) ? "yes" : "no")
                 + "\nLoader: " + loader + "\n" + mapped(maps);
     }
 
@@ -80,62 +54,36 @@ final class RuntimePatcher {
     }
 
     static String build(Context context, ApplicationInfo game) throws IOException {
-        File target = new File(context.getCodeCacheDir(), "runtime.apk");
+        File folder = new File(context.getCodeCacheDir(), "runtime");
+        File target = new File(folder, BLOB);
         long newest = Math.max(new File(game.sourceDir).lastModified(),
                 new File(context.getApplicationInfo().sourceDir).lastModified());
-        if (target.isFile() && target.lastModified() > newest) return target.getPath();
+        if (target.isFile() && target.lastModified() > newest) return folder.getPath();
 
         String[] names = context.getAssets().list("runtime");
         if (names == null || names.length == 0) throw new IOException("Runtime files are missing from Star Modding");
-        Set<String> full = new HashSet<>(Arrays.asList(names));
+        File[] libraries = new File(game.nativeLibraryDir).listFiles();
+        if (libraries == null) throw new IOException("Could not read the game's libraries");
 
-        File temp = new File(context.getCodeCacheDir(), "runtime.tmp");
-        String[] apks = new String[game.splitSourceDirs == null ? 1 : game.splitSourceDirs.length + 1];
-        apks[0] = game.sourceDir;
-        if (game.splitSourceDirs != null) System.arraycopy(game.splitSourceDirs, 0, apks, 1, apks.length - 1);
-
-        Set<String> added = new HashSet<>();
-        try (Counter counter = new Counter(new FileOutputStream(temp));
-             ZipOutputStream out = new ZipOutputStream(counter)) {
-            for (String apk : apks) {
-                try (ZipFile zip = new ZipFile(apk)) {
-                    Enumeration<? extends ZipEntry> entries = zip.entries();
-                    while (entries.hasMoreElements()) {
-                        ZipEntry entry = entries.nextElement();
-                        String name = entry.getName();
-                        if (!name.startsWith("lib/arm64-v8a/") || !added.add(name)) continue;
-                        byte[] data;
-                        try (InputStream in = zip.getInputStream(entry)) {
-                            data = readAll(in);
-                        }
-                        if (name.endsWith("/libassemblies.arm64-v8a.blob.so")) data = patch(context, data, full);
-                        add(out, counter, name, data);
-                    }
-                }
+        folder.mkdirs();
+        File[] old = folder.listFiles();
+        if (old != null) {
+            for (File file : old) file.delete();
+        }
+        for (File library : libraries) {
+            if (library.getName().equals(BLOB)) continue;
+            try {
+                Os.symlink(library.getPath(), new File(folder, library.getName()).getPath());
+            } catch (ErrnoException e) {
+                throw new IOException("Could not link " + library.getName(), e);
             }
         }
-        Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        return target.getPath();
-    }
 
-    private static void add(ZipOutputStream out, Counter counter, String name, byte[] data) throws IOException {
-        ZipEntry entry = new ZipEntry(name);
-        CRC32 crc = new CRC32();
-        crc.update(data);
-        entry.setMethod(ZipEntry.STORED);
-        entry.setSize(data.length);
-        entry.setCompressedSize(data.length);
-        entry.setCrc(crc.getValue());
-        entry.setTime(315532800000L + 86400000L);
-        out.flush();
-        long start = counter.count + 30 + name.getBytes(StandardCharsets.UTF_8).length + 4;
-        int padding = (int) ((ALIGNMENT - start % ALIGNMENT) % ALIGNMENT);
-        byte[] extra = new byte[4 + padding];
-        ByteBuffer.wrap(extra).order(ByteOrder.LITTLE_ENDIAN).putShort((short) 0xD935).putShort((short) padding);
-        entry.setExtra(extra);
-        out.putNextEntry(entry);
-        out.write(data);
-        out.closeEntry();
+        byte[] blob = Files.readAllBytes(new File(game.nativeLibraryDir, BLOB).toPath());
+        File temp = new File(folder, BLOB + ".tmp");
+        Files.write(temp.toPath(), patch(context, blob, new HashSet<>(Arrays.asList(names))));
+        Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        return folder.getPath();
     }
 
     private static byte[] patch(Context context, byte[] blob, Set<String> full) throws IOException {
