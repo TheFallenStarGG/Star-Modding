@@ -161,6 +161,7 @@ public class GameLauncher extends AppComponentFactory {
         for (Method method : manager.getDeclaredMethods()) {
             if (!method.getName().equals("LoadApplication")) continue;
             method.setAccessible(true);
+            RuntimePatcher.loader = method.toString();
             if (method.getParameterCount() == 1) {
                 method.invoke(null, context);
                 return;
