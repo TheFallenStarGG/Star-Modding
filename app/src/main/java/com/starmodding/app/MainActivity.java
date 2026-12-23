@@ -163,6 +163,16 @@ public class MainActivity extends Activity {
                         .append(", status ").append(exit.getStatus())
                         .append(' ').append(exit.getDescription()).append('\n');
                 if (exit.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+                    File count = RuntimePatcher.countFile(this);
+                    if (count.isFile()) {
+                        try {
+                            out.append("Runtime files replaced: ")
+                                    .append(new String(Files.readAllBytes(count.toPath()), StandardCharsets.UTF_8))
+                                    .append('\n');
+                        } catch (IOException e) {
+                            out.append(e.getMessage()).append('\n');
+                        }
+                    }
                     out.append(CrashReport.read(exit));
                 }
                 break;
