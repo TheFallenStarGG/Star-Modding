@@ -17,6 +17,7 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - run: dotnet build managed/StarHost.csproj -c Release -o managed/out
+      - run: dotnet run --project tools/Redirect -c Release -- managed/out/0Harmony.dll
       - run: mkdir -p app/src/main/assets && cp managed/out/StarHost.dll managed/out/0Harmony.dll app/src/main/assets/
       - run: |
           curl -fsSL -o runtime.nupkg https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.runtime.mono.android-arm64/9.0.8/microsoft.netcore.app.runtime.mono.android-arm64.9.0.8.nupkg
