@@ -146,6 +146,7 @@ public class MainActivity extends Activity {
         GameLauncher.crashFile(this).delete();
         ModHost.statusFile(this).delete();
         ModHost.errorsFile(this).delete();
+        ModHost.modsFile(this).delete();
         getPreferences(MODE_PRIVATE).edit().putLong("played", System.currentTimeMillis()).apply();
         startActivity(new Intent().setClassName(this, GameLauncher.ACTIVITY)
                 .putExtra("game", game)
@@ -186,6 +187,14 @@ public class MainActivity extends Activity {
         if (status.isFile()) {
             try {
                 out.append(new String(Files.readAllBytes(status.toPath()), StandardCharsets.UTF_8)).append('\n');
+            } catch (IOException e) {
+                out.append(e.getMessage()).append('\n');
+            }
+        }
+        File loaded = ModHost.modsFile(this);
+        if (loaded.isFile()) {
+            try {
+                out.append(new String(Files.readAllBytes(loaded.toPath()), StandardCharsets.UTF_8)).append('\n');
             } catch (IOException e) {
                 out.append(e.getMessage()).append('\n');
             }
