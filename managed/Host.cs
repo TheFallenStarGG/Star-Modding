@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
@@ -13,6 +14,28 @@ namespace StarModding
 
         [ThreadStatic]
         private static bool busy;
+
+        private static string platform = "platform unknown";
+
+        private static void SelectPlatform()
+        {
+            var detection = typeof(Harmony).Assembly.GetType("MonoMod.Utils.PlatformDetection", true);
+            var os = detection.GetProperty("OS").GetValue(null);
+            var architecture = detection.GetProperty("Architecture").GetValue(null);
+            platform = "detected " + os + ", " + architecture;
+            if (os.ToString() == "Linux")
+            {
+                return;
+            }
+            foreach (var field in detection.GetFields(BindingFlags.Static | BindingFlags.NonPublic))
+            {
+                if (field.FieldType == os.GetType())
+                {
+                    field.SetValue(null, Enum.Parse(os.GetType(), "Linux"));
+                    platform += ", using Linux";
+                }
+            }
+        }
 
         private static void Record(object sender, FirstChanceExceptionEventArgs args)
         {
@@ -42,11 +65,12 @@ namespace StarModding
             AppDomain.CurrentDomain.FirstChanceException += Record;
             try
             {
-                return Test();
+                SelectPlatform();
+                return Test() + " (" + platform + ")";
             }
             catch (Exception e)
             {
-                return "Harmony failed: " + e;
+                return "Harmony failed (" + platform + "): " + e;
             }
         }
 
