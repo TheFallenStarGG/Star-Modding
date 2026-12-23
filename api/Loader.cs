@@ -83,6 +83,7 @@ namespace StardewModdingAPI
             var bytes = File.ReadAllBytes(Path.Combine(folder, manifest.EntryDll));
             Rename(bytes, "Stardew Valley", "StardewValley");
             var types = Assembly.Load(bytes).GetTypes();
+            Compat.Apply(types);
             var type = types.First(candidate => !candidate.IsAbstract && typeof(Mod).IsAssignableFrom(candidate));
             var mod = (Mod)Activator.CreateInstance(type);
             mod.ModManifest = manifest;
