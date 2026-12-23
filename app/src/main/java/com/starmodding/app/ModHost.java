@@ -47,6 +47,10 @@ final class ModHost {
         Files.write(assembly.toPath(), data);
     }
 
+    static File modsFile(Context context) {
+        return new File(context.getCodeCacheDir(), "mods.txt");
+    }
+
     static File errorsFile(Context context) {
         return new File(context.getCodeCacheDir(), "exceptions.txt");
     }
@@ -74,12 +78,18 @@ final class ModHost {
         String status;
         try {
             File harmony = extract(context, "0Harmony.dll");
+            File toolkit = extract(context, "SMAPI.Toolkit.CoreInterfaces.dll");
+            File api = extract(context, "StardewModdingAPI.dll");
+            Files.write(new File(context.getCodeCacheDir(), "mods-path.txt").toPath(),
+                    new File(context.getExternalFilesDir(null), "Mods").getPath().getBytes(StandardCharsets.UTF_8));
             File host = extract(context, "StarHost.dll");
             System.loadLibrary("starhost");
             String library = context.getApplicationInfo().nativeLibraryDir + "/libstarhost.so";
             useAndroidLibc(harmony, library);
             int extra = loadMissing(context, game);
             run(harmony.getAbsolutePath());
+            run(toolkit.getAbsolutePath());
+            run(api.getAbsolutePath());
             status = "Extra .NET files loaded: " + extra + "\n" + run(host.getAbsolutePath())
                     + "\n" + RuntimePatcher.report(context);
         } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
