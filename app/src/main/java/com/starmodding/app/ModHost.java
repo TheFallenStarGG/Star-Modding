@@ -25,14 +25,39 @@ final class ModHost {
         return target;
     }
 
-    static void start(Context context) {
+    static File errorsFile(Context context) {
+        return new File(context.getCodeCacheDir(), "exceptions.txt");
+    }
+
+    private static int loadMissing(Context context, String game) throws IOException {
+        File shipped = new File(new File(context.getFilesDir(), "game"), game);
+        File folder = new File(context.getCodeCacheDir(), "extra");
+        folder.mkdirs();
+        String[] names = context.getAssets().list("runtime");
+        if (names == null) return 0;
+        int loaded = 0;
+        for (String name : names) {
+            if (new File(shipped, name).isFile()) continue;
+            File target = new File(folder, name);
+            try (InputStream in = context.getAssets().open("runtime/" + name)) {
+                Files.copy(in, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+            run(target.getAbsolutePath());
+            loaded++;
+        }
+        return loaded;
+    }
+
+    static void start(Context context, String game) {
         String status;
         try {
             File harmony = extract(context, "0Harmony.dll");
             File host = extract(context, "StarHost.dll");
             System.loadLibrary("starhost");
+            int extra = loadMissing(context, game);
             run(harmony.getAbsolutePath());
-            status = RuntimePatcher.report(context) + run(host.getAbsolutePath());
+            status = "Extra .NET files loaded: " + extra + "\n" + run(host.getAbsolutePath())
+                    + "\n" + RuntimePatcher.report(context);
         } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
             status = "Could not start mod host: " + e;
         }
