@@ -124,7 +124,23 @@ public class GameLauncher extends AppComponentFactory {
                 return this;
             }
         };
-        startRuntime(code, context, info, apks.toArray(new String[0]));
+        ApplicationInfo patched = new ApplicationInfo(info);
+        patched.sourceDir = RuntimePatcher.build(application, info);
+        patched.publicSourceDir = patched.sourceDir;
+        patched.splitSourceDirs = null;
+        patched.splitPublicSourceDirs = null;
+        Context runtime = new ContextWrapper(context) {
+            @Override
+            public ApplicationInfo getApplicationInfo() {
+                return patched;
+            }
+
+            @Override
+            public Context getApplicationContext() {
+                return this;
+            }
+        };
+        startRuntime(code, runtime, patched, new String[]{patched.sourceDir});
         setGameContext(code, new ContextWrapper(context) {
             @Override
             public String getPackageName() {
