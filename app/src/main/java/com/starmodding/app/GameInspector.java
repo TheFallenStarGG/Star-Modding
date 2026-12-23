@@ -4,10 +4,10 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 
-import java.io.BufferedInputStream;
-import java.io.DataInputStream;
+import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
@@ -15,9 +15,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 final class GameInspector {
-    private static final int MAGIC = 0x58414241;
-
-    static String inspect(PackageManager pm, String name) {
+    static synchronized String inspect(PackageManager pm, String name, File files, File cache) {
         try {
             PackageInfo info = pm.getPackageInfo(name, 0);
             ApplicationInfo app = info.applicationInfo;
@@ -47,9 +45,10 @@ final class GameInspector {
                                 || (base.contains("assemblies") && (base.endsWith(".blob") || base.endsWith(".blob.so")));
                         if (store) {
                             out.append(file).append('\n');
-                            try (InputStream in = zip.getInputStream(entry)) {
-                                out.append(readStore(in)).append('\n');
-                            }
+                            String stamp = info.versionName + ":" + info.lastUpdateTime;
+                            File folder = new File(new File(files, "game"), name);
+                            File temp = new File(cache, "store.tmp");
+                            out.append(unpack(zip, entry, temp, folder, stamp)).append('\n');
                         }
                     }
                 }
@@ -58,23 +57,32 @@ final class GameInspector {
             return out.toString();
         } catch (PackageManager.NameNotFoundException e) {
             return "Game not found";
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             return "Could not read game: " + e.getMessage();
         }
     }
 
-    private static String readStore(InputStream raw) throws IOException {
-        DataInputStream in = new DataInputStream(new BufferedInputStream(raw, 65536));
-        int window = 0;
-        int next;
-        while ((next = in.read()) != -1) {
-            window = (window >>> 8) | (next << 24);
-            if (window == MAGIC) {
-                int version = Integer.reverseBytes(in.readInt());
-                int count = Integer.reverseBytes(in.readInt());
-                return "  store version 0x" + Integer.toHexString(version) + ", " + count + " assemblies";
-            }
+    private static String unpack(ZipFile zip, ZipEntry entry, File temp, File folder, String stamp) throws IOException {
+        File marker = new File(folder, ".unpacked");
+        if (marker.isFile()) {
+            String[] saved = new String(Files.readAllBytes(marker.toPath()), StandardCharsets.UTF_8).split("\n", 2);
+            if (saved.length == 2 && saved[0].equals(stamp)) return saved[1];
         }
-        return "  unknown store format";
+        delete(folder);
+        if (!folder.mkdirs()) throw new IOException("Could not create " + folder);
+        AssemblyUnpacker.Result result = AssemblyUnpacker.unpack(zip.getInputStream(entry), temp, folder);
+        String summary = "  store version 0x" + Integer.toHexString(result.version)
+                + "\n  unpacked " + result.count + " assemblies"
+                + "\n  StardewValley.dll: " + (new File(folder, "StardewValley.dll").isFile() ? "found" : "missing");
+        Files.write(marker.toPath(), (stamp + "\n" + summary).getBytes(StandardCharsets.UTF_8));
+        return summary;
+    }
+
+    private static void delete(File file) {
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) delete(child);
+        }
+        file.delete();
     }
 }
