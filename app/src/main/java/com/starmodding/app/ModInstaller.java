@@ -1,0 +1,168 @@
+package com.starmodding.app;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Enumeration;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+final class ModInstaller {
+    static int install(InputStream source, File cache, File mods) throws IOException, JSONException {
+        File temp = File.createTempFile("mod", ".zip", cache);
+        try {
+            try (InputStream in = source; OutputStream out = new FileOutputStream(temp)) {
+                copy(in, out);
+            }
+            try (ZipFile zip = new ZipFile(temp)) {
+                return extractAll(zip, cache, mods);
+            }
+        } finally {
+            temp.delete();
+        }
+    }
+
+    private static int extractAll(ZipFile zip, File cache, File mods) throws IOException, JSONException {
+        List<String> roots = new ArrayList<>();
+        Enumeration<? extends ZipEntry> entries = zip.entries();
+        while (entries.hasMoreElements()) {
+            String name = entries.nextElement().getName();
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("__macosx/")) continue;
+            if (lower.equals("manifest.json") || lower.endsWith("/manifest.json")) {
+                roots.add(name.substring(0, name.length() - "manifest.json".length()));
+            }
+        }
+        roots.sort((a, b) -> Integer.compare(a.length(), b.length()));
+
+        List<String> done = new ArrayList<>();
+        for (String root : roots) {
+            if (done.stream().anyMatch(root::startsWith)) continue;
+            install(zip, root, cache, mods);
+            done.add(root);
+        }
+        if (done.isEmpty()) throw new IOException("No manifest.json in this zip");
+        return done.size();
+    }
+
+    private static void install(ZipFile zip, String root, File cache, File mods) throws IOException, JSONException {
+        ZipEntry manifest = null;
+        Enumeration<? extends ZipEntry> search = zip.entries();
+        while (search.hasMoreElements()) {
+            ZipEntry entry = search.nextElement();
+            if (entry.getName().equalsIgnoreCase(root + "manifest.json")) manifest = entry;
+        }
+        JSONObject json;
+        try (InputStream in = zip.getInputStream(manifest)) {
+            json = parse(in);
+        }
+        String id = field(json, "UniqueID");
+        if (id == null) throw new IOException("Manifest has no UniqueID");
+        String folder = id.replaceAll("[^A-Za-z0-9._-]", "_");
+        if (folder.startsWith(".")) throw new IOException("Invalid UniqueID");
+
+        File staging = new File(cache, "staging");
+        delete(staging);
+        String limit = staging.getCanonicalPath() + File.separator;
+        Enumeration<? extends ZipEntry> entries = zip.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry entry = entries.nextElement();
+            if (entry.isDirectory() || !entry.getName().startsWith(root)) continue;
+            File target = new File(staging, entry.getName().substring(root.length()));
+            if (!target.getCanonicalPath().startsWith(limit)) throw new IOException("Unsafe path in zip");
+            target.getParentFile().mkdirs();
+            try (InputStream in = zip.getInputStream(entry); OutputStream out = new FileOutputStream(target)) {
+                copy(in, out);
+            }
+        }
+
+        File destination = new File(mods, folder);
+        delete(destination);
+        mods.mkdirs();
+        copyTree(staging, destination);
+        delete(staging);
+    }
+
+    static String list(File mods) {
+        File[] folders = mods.listFiles(File::isDirectory);
+        if (folders == null || folders.length == 0) return "No mods added";
+        Arrays.sort(folders);
+        StringBuilder out = new StringBuilder("Mods:\n");
+        for (File folder : folders) {
+            String label = folder.getName();
+            File[] files = folder.listFiles((dir, name) -> name.equalsIgnoreCase("manifest.json"));
+            if (files != null && files.length > 0) {
+                try (InputStream in = new FileInputStream(files[0])) {
+                    JSONObject json = parse(in);
+                    String name = field(json, "Name");
+                    String version = field(json, "Version");
+                    if (name != null) label = name + (version == null ? "" : " " + version);
+                } catch (IOException | JSONException e) {
+                    label += " (unreadable manifest)";
+                }
+            }
+            out.append(label).append('\n');
+        }
+        return out.toString();
+    }
+
+    private static JSONObject parse(InputStream in) throws IOException, JSONException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        copy(in, bytes);
+        String text = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+        if (text.startsWith("\uFEFF")) text = text.substring(1);
+        return new JSONObject(text);
+    }
+
+    private static String field(JSONObject json, String wanted) {
+        Iterator<String> keys = json.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (key.equalsIgnoreCase(wanted)) {
+                String value = json.optString(key).trim();
+                return value.isEmpty() ? null : value;
+            }
+        }
+        return null;
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws IOException {
+        byte[] buffer = new byte[65536];
+        int read;
+        while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
+    }
+
+    private static void copyTree(File from, File to) throws IOException {
+        if (from.isDirectory()) {
+            to.mkdirs();
+            File[] children = from.listFiles();
+            if (children == null) return;
+            for (File child : children) copyTree(child, new File(to, child.getName()));
+        } else {
+            try (InputStream in = new FileInputStream(from); OutputStream out = new FileOutputStream(to)) {
+                copy(in, out);
+            }
+        }
+    }
+
+    private static void delete(File file) {
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) delete(child);
+        }
+        file.delete();
+    }
+}
