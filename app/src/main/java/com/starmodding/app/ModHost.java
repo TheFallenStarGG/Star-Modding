@@ -32,7 +32,7 @@ final class ModHost {
             File host = extract(context, "StarHost.dll");
             System.loadLibrary("starhost");
             run(harmony.getAbsolutePath());
-            status = run(host.getAbsolutePath());
+            status = RuntimePatcher.report(context) + run(host.getAbsolutePath());
         } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
             status = "Could not start mod host: " + e;
         }
