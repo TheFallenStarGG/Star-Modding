@@ -17,15 +17,22 @@ final class ModHost {
         return new File(context.getFilesDir(), "host.txt");
     }
 
+    private static File extract(Context context, String name) throws IOException {
+        File target = new File(context.getCodeCacheDir(), name);
+        try (InputStream in = context.getAssets().open(name)) {
+            Files.copy(in, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+        return target;
+    }
+
     static void start(Context context) {
         String status;
         try {
-            File target = new File(context.getCodeCacheDir(), "StarHost.dll");
-            try (InputStream in = context.getAssets().open("StarHost.dll")) {
-                Files.copy(in, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            }
+            File harmony = extract(context, "0Harmony.dll");
+            File host = extract(context, "StarHost.dll");
             System.loadLibrary("starhost");
-            status = run(target.getAbsolutePath());
+            run(harmony.getAbsolutePath());
+            status = run(host.getAbsolutePath());
         } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
             status = "Could not start mod host: " + e;
         }
