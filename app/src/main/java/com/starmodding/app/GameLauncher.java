@@ -136,6 +136,7 @@ public class GameLauncher extends AppComponentFactory {
                 return this;
             }
         });
+        ModHost.start(application);
         return (Activity) code.loadClass(main).newInstance();
     }
 
