@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Runtime.ExceptionServices;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 
@@ -6,8 +8,38 @@ namespace StarModding
 {
     public static class Host
     {
+        private static string log;
+        private static int logged;
+
+        [ThreadStatic]
+        private static bool busy;
+
+        private static void Record(object sender, FirstChanceExceptionEventArgs args)
+        {
+            if (busy || logged >= 20)
+            {
+                return;
+            }
+            busy = true;
+            try
+            {
+                logged++;
+                var text = args.Exception.ToString();
+                File.AppendAllText(log, text.Substring(0, Math.Min(text.Length, 700)) + "\n\n");
+            }
+            catch (Exception)
+            {
+            }
+            finally
+            {
+                busy = false;
+            }
+        }
+
         public static string Start()
         {
+            log = Path.Combine(Path.GetDirectoryName(typeof(Host).Assembly.Location), "exceptions.txt");
+            AppDomain.CurrentDomain.FirstChanceException += Record;
             try
             {
                 return Test();
