@@ -1,6 +1,8 @@
 package com.starmodding.app;
 
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -18,6 +20,9 @@ import android.widget.Spinner;
 import android.widget.TextView;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -32,6 +37,8 @@ public class MainActivity extends Activity {
     private TextView gameText;
     private TextView modsText;
     private TextView resultText;
+    private TextView crashText;
+    private String game;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -58,6 +65,15 @@ public class MainActivity extends Activity {
         add.setText("Add mods");
         add.setOnClickListener(v -> pickMods());
         column.addView(add);
+
+        Button play = new Button(this);
+        play.setText("Play");
+        play.setOnClickListener(v -> play());
+        column.addView(play);
+
+        crashText = new TextView(this);
+        crashText.setTextIsSelectable(true);
+        column.addView(crashText);
 
         resultText = new TextView(this);
         column.addView(resultText);
@@ -112,6 +128,7 @@ public class MainActivity extends Activity {
     }
 
     private void select(String name) {
+        game = name;
         if (name == null) {
             gameText.setText("");
             return;
@@ -122,6 +139,40 @@ public class MainActivity extends Activity {
             String report = GameInspector.inspect(getPackageManager(), name, getFilesDir(), getCacheDir());
             runOnUiThread(() -> gameText.setText(report));
         });
+    }
+
+    private void play() {
+        if (game == null) return;
+        GameLauncher.crashFile(this).delete();
+        getPreferences(MODE_PRIVATE).edit().putLong("played", System.currentTimeMillis()).apply();
+        startActivity(new Intent().setClassName(this, GameLauncher.ACTIVITY)
+                .putExtra("game", game)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        long played = getPreferences(MODE_PRIVATE).getLong("played", 0);
+        StringBuilder out = new StringBuilder();
+        ActivityManager manager = getSystemService(ActivityManager.class);
+        for (ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(null, 0, 5)) {
+            if (exit.getTimestamp() >= played && played > 0 && exit.getProcessName().endsWith(":game")) {
+                out.append("Game closed: reason ").append(exit.getReason())
+                        .append(", status ").append(exit.getStatus())
+                        .append(' ').append(exit.getDescription()).append('\n');
+                break;
+            }
+        }
+        File crash = GameLauncher.crashFile(this);
+        if (crash.isFile()) {
+            try {
+                out.append(new String(Files.readAllBytes(crash.toPath()), StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                out.append(e.getMessage());
+            }
+        }
+        crashText.setText(out);
     }
 
     private void pickMods() {
