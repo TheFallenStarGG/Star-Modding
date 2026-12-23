@@ -18,6 +18,23 @@ jobs:
           dotnet-version: 8.0.x
       - run: dotnet build managed/StarHost.csproj -c Release -o managed/out
       - run: dotnet run --project tools/Redirect -c Release -- managed/out/0Harmony.dll
+      - name: Check the modding API against the official list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SMAPI_VERSION: 4.5.2
+        run: |
+          work="$RUNNER_TEMP/official"
+          mkdir -p "$work/reference"
+          gh release download "$SMAPI_VERSION" -R Pathoschild/SMAPI -p 'SMAPI-*-installer.zip' -D "$work"
+          unzip -q "$work"/SMAPI-*-installer.zip -d "$work/installer"
+          data="$(find "$work/installer" -path '*linux*' -name install.dat | head -n 1)"
+          unzip -o -j "$data" StardewModdingAPI.dll smapi-internal/SMAPI.Toolkit.dll smapi-internal/SMAPI.Toolkit.CoreInterfaces.dll -d "$work/reference"
+          dotnet run --project tools/Surface -c Release -- "$work/reference" managed/out api-missing.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: api-checklist
+          path: api-missing.txt
+          if-no-files-found: error
       - run: mkdir -p app/src/main/assets && cp managed/out/StarHost.dll managed/out/0Harmony.dll managed/out/StardewModdingAPI.dll managed/out/SMAPI.Toolkit.CoreInterfaces.dll app/src/main/assets/
       - run: |
           curl -fsSL -o runtime.nupkg https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.runtime.mono.android-arm64/9.0.8/microsoft.netcore.app.runtime.mono.android-arm64.9.0.8.nupkg
