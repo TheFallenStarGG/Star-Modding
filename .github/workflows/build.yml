@@ -18,6 +18,10 @@ jobs:
           dotnet-version: 8.0.x
       - run: dotnet build managed/StarHost.csproj -c Release -o managed/out
       - run: mkdir -p app/src/main/assets && cp managed/out/StarHost.dll managed/out/0Harmony.dll app/src/main/assets/
+      - run: |
+          curl -fsSL -o runtime.nupkg https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.runtime.mono.android-arm64/9.0.8/microsoft.netcore.app.runtime.mono.android-arm64.9.0.8.nupkg
+          mkdir -p app/src/main/assets/runtime
+          unzip -j runtime.nupkg 'runtimes/android-arm64/lib/net9.0/*.dll' 'runtimes/android-arm64/native/System.Private.CoreLib.dll' -d app/src/main/assets/runtime
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
