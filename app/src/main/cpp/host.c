@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 __attribute__((visibility("default"))) int *__errno_location(void) {
@@ -65,6 +66,25 @@ static void *find_symbol(const Library *library, const char *name) {
     }
 }
 
+static int always_allow(void *function) {
+    static const uint32_t code[2] = {0x52800020, 0xd65f03c0};
+    if (memcmp(function, code, sizeof(code)) == 0) return 1;
+    uintptr_t page = (uintptr_t) getpagesize();
+    uintptr_t start = (uintptr_t) function & ~(page - 1);
+    size_t size = (((uintptr_t) function + sizeof(code) + page - 1) & ~(page - 1)) - start;
+    char *copy = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (copy == MAP_FAILED) return 0;
+    memcpy(copy, (void *) start, size);
+    memcpy(copy + ((uintptr_t) function - start), code, sizeof(code));
+    if (mprotect(copy, size, PROT_READ | PROT_EXEC) != 0
+            || mremap(copy, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, (void *) start) == MAP_FAILED) {
+        munmap(copy, size);
+        return 0;
+    }
+    __builtin___clear_cache((char *) start, (char *) (start + size));
+    return 1;
+}
+
 #define LOAD(result, name, ...) \
     result (*name)(__VA_ARGS__) = (result (*)(__VA_ARGS__)) find_symbol(&library, #name); \
     if (!name) return (*env)->NewStringUTF(env, "Missing in the game runtime: " #name)
@@ -84,6 +104,12 @@ static jstring run(JNIEnv *env, const char *path) {
     LOAD(void *, mono_runtime_invoke, void *, void *, void **, void **);
     LOAD(char *, mono_string_to_utf8, void *);
     LOAD(void, mono_free, void *);
+    LOAD(int, mono_method_can_access_method, void *, void *);
+    LOAD(int, mono_method_can_access_field, void *, void *);
+    if (!always_allow((void *) mono_method_can_access_method)
+            || !always_allow((void *) mono_method_can_access_field)) {
+        return (*env)->NewStringUTF(env, "Could not turn off the game runtime's access checks");
+    }
 
     void *domain = mono_get_root_domain();
     if (!domain) return (*env)->NewStringUTF(env, "Game runtime has not started");
