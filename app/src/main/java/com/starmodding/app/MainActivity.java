@@ -144,6 +144,7 @@ public class MainActivity extends Activity {
     private void play() {
         if (game == null) return;
         GameLauncher.crashFile(this).delete();
+        ModHost.statusFile(this).delete();
         getPreferences(MODE_PRIVATE).edit().putLong("played", System.currentTimeMillis()).apply();
         startActivity(new Intent().setClassName(this, GameLauncher.ACTIVITY)
                 .putExtra("game", game)
@@ -162,6 +163,14 @@ public class MainActivity extends Activity {
                         .append(", status ").append(exit.getStatus())
                         .append(' ').append(exit.getDescription()).append('\n');
                 break;
+            }
+        }
+        File status = ModHost.statusFile(this);
+        if (status.isFile()) {
+            try {
+                out.append(new String(Files.readAllBytes(status.toPath()), StandardCharsets.UTF_8)).append('\n');
+            } catch (IOException e) {
+                out.append(e.getMessage()).append('\n');
             }
         }
         File crash = GameLauncher.crashFile(this);
