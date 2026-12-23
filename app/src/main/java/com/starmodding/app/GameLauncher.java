@@ -17,6 +17,7 @@ import android.util.Log;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -124,6 +125,17 @@ public class GameLauncher extends AppComponentFactory {
             }
         };
         startRuntime(code, context, info, apks.toArray(new String[0]));
+        setGameContext(code, new ContextWrapper(context) {
+            @Override
+            public String getPackageName() {
+                return game;
+            }
+
+            @Override
+            public Context getApplicationContext() {
+                return this;
+            }
+        });
         return (Activity) code.loadClass(main).newInstance();
     }
 
@@ -142,6 +154,20 @@ public class GameLauncher extends AppComponentFactory {
             }
         }
         throw new IllegalStateException("No known LoadApplication in the game");
+    }
+
+    private void setGameContext(ClassLoader code, Context context) throws Exception {
+        boolean set = false;
+        for (String name : new String[]{"mono.MonoPackageManager", "net.dot.android.ApplicationRegistration"}) {
+            try {
+                Field field = code.loadClass(name).getDeclaredField("Context");
+                field.setAccessible(true);
+                field.set(null, context);
+                set = true;
+            } catch (ClassNotFoundException | NoSuchFieldException ignored) {
+            }
+        }
+        if (!set) throw new IllegalStateException("No application context field in the game");
     }
 
     static File crashFile(Context context) {
