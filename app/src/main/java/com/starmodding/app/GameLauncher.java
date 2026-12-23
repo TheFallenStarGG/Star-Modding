@@ -186,7 +186,7 @@ public class GameLauncher extends AppComponentFactory {
     }
 
     static File crashFile(Context context) {
-        return new File(context.getFilesDir(), "crash.txt");
+        return new File(context.getCodeCacheDir(), "crash.txt");
     }
 
     private static void catchCrashes(Context context) {
