@@ -47,6 +47,8 @@ final class RuntimePatcher {
         }
     }
 
+    static String loader = "not found";
+
     static File countFile(Context context) {
         return new File(context.getCodeCacheDir(), "runtime.count");
     }
@@ -57,7 +59,24 @@ final class RuntimePatcher {
                 ? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8) : "none";
         String maps = new String(Files.readAllBytes(new File("/proc/self/maps").toPath()), StandardCharsets.UTF_8);
         return "Runtime files replaced: " + count
-                + "\nPatched runtime in use: " + (maps.contains("runtime.apk") ? "yes" : "no") + "\n";
+                + "\nPatched runtime in use: " + (maps.contains("runtime.apk") ? "yes" : "no")
+                + "\nLoader: " + loader + "\n" + mapped(maps);
+    }
+
+    private static String mapped(String maps) {
+        Set<String> paths = new HashSet<>();
+        for (String line : maps.split("\n")) {
+            int start = line.indexOf('/');
+            if (start < 0) continue;
+            String path = line.substring(start);
+            if ((path.contains("stardew") || path.contains("starmodding"))
+                    && (path.contains(".apk") || path.contains("assembl") || path.contains("mono"))) {
+                paths.add(path);
+            }
+        }
+        StringBuilder out = new StringBuilder();
+        for (String path : paths) out.append("Mapped: ").append(path).append('\n');
+        return out.toString();
     }
 
     static String build(Context context, ApplicationInfo game) throws IOException {
