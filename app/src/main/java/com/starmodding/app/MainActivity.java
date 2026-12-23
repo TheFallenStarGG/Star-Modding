@@ -4,11 +4,14 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
 import android.content.ClipData;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -21,6 +24,7 @@ import android.widget.TextView;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -137,8 +141,29 @@ public class MainActivity extends Activity {
         gameText.setText("Unpacking game code...");
         worker.execute(() -> {
             String report = GameInspector.inspect(getPackageManager(), name, getFilesDir(), getCacheDir());
-            runOnUiThread(() -> gameText.setText(report));
+            String exported = exportGameCode(name);
+            runOnUiThread(() -> gameText.setText(report + exported));
         });
+    }
+
+    private String exportGameCode(String name) {
+        File source = new File(new File(new File(getFilesDir(), "game"), name), "StardewValley.dll");
+        if (!source.isFile()) return "";
+        if (getPreferences(MODE_PRIVATE).getBoolean("exported", false)) return "\nStardewValley.dll is in Downloads";
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.DISPLAY_NAME, "StardewValley.dll");
+        values.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+        try {
+            Uri target = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            try (OutputStream out = getContentResolver().openOutputStream(target)) {
+                Files.copy(source.toPath(), out);
+            }
+        } catch (IOException | RuntimeException e) {
+            return "\nCould not save StardewValley.dll: " + e.getMessage();
+        }
+        getPreferences(MODE_PRIVATE).edit().putBoolean("exported", true).apply();
+        return "\nStardewValley.dll is in Downloads";
     }
 
     private void play() {
