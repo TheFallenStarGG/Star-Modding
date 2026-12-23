@@ -14,6 +14,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
@@ -70,8 +71,13 @@ final class RuntimePatcher {
         if (old != null) {
             for (File file : old) file.delete();
         }
+        int skipped = 0;
         for (File library : libraries) {
             if (library.getName().equals(BLOB)) continue;
+            if (library.getName().startsWith("libaot-")) {
+                skipped++;
+                continue;
+            }
             try {
                 Os.symlink(library.getPath(), new File(folder, library.getName()).getPath());
             } catch (ErrnoException e) {
@@ -82,6 +88,8 @@ final class RuntimePatcher {
         byte[] blob = Files.readAllBytes(new File(game.nativeLibraryDir, BLOB).toPath());
         File temp = new File(folder, BLOB + ".tmp");
         Files.write(temp.toPath(), patch(context, blob, new HashSet<>(Arrays.asList(names))));
+        Files.write(countFile(context).toPath(), ("\nPrecompiled files skipped: " + skipped)
+                .getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
         Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
         return folder.getPath();
     }
