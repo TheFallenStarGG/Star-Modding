@@ -47,6 +47,19 @@ final class RuntimePatcher {
         }
     }
 
+    static File countFile(Context context) {
+        return new File(context.getCodeCacheDir(), "runtime.count");
+    }
+
+    static String report(Context context) throws IOException {
+        File file = countFile(context);
+        String count = file.isFile()
+                ? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8) : "none";
+        String maps = new String(Files.readAllBytes(new File("/proc/self/maps").toPath()), StandardCharsets.UTF_8);
+        return "Runtime files replaced: " + count
+                + "\nPatched runtime in use: " + (maps.contains("runtime.apk") ? "yes" : "no") + "\n";
+    }
+
     static String build(Context context, ApplicationInfo game) throws IOException {
         File target = new File(context.getCodeCacheDir(), "runtime.apk");
         long newest = Math.max(new File(game.sourceDir).lastModified(),
@@ -131,6 +144,13 @@ final class RuntimePatcher {
             sizes[i] = data.length;
             out.write(data);
         }
+
+        int replaced = 0;
+        for (int size : sizes) {
+            if (size > 0) replaced++;
+        }
+        Files.write(countFile(context).toPath(),
+                (replaced + " of " + count).getBytes(StandardCharsets.UTF_8));
 
         byte[] result = out.toByteArray();
         ByteBuffer patched = ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN);
