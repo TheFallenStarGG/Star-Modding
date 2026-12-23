@@ -14,7 +14,7 @@ final class ModHost {
     private static native String run(String path);
 
     static File statusFile(Context context) {
-        return new File(context.getFilesDir(), "host.txt");
+        return new File(context.getCodeCacheDir(), "host.txt");
     }
 
     private static File extract(Context context, String name) throws IOException {
