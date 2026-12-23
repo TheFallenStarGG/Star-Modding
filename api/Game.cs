@@ -1,0 +1,180 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
+using Microsoft.Xna.Framework.Input;
+using StardewModdingAPI.Events;
+
+namespace StardewModdingAPI
+{
+    internal static class Game
+    {
+        internal static Assembly Assembly;
+        private static Type main;
+        private static readonly Dictionary<string, Func<object>> readers = new Dictionary<string, Func<object>>();
+
+        internal static object Read(string name)
+        {
+            if (!readers.TryGetValue(name, out var reader))
+            {
+                main ??= Assembly.GetType("StardewValley.Game1", true);
+                var field = AccessTools.Field(main, name);
+                if (field != null)
+                {
+                    reader = () => field.GetValue(null);
+                }
+                else
+                {
+                    var property = AccessTools.Property(main, name)
+                        ?? throw new MissingMemberException("StardewValley.Game1", name);
+                    reader = () => property.GetValue(null);
+                }
+                readers[name] = reader;
+            }
+            return reader();
+        }
+
+        internal static T Get<T>(string name) => (T)Read(name);
+        internal static object Menu => Read("activeClickableMenu");
+        internal static SpriteBatch SpriteBatch => Get<SpriteBatch>("spriteBatch");
+    }
+
+    internal static class InputState
+    {
+        private static HashSet<SButton> down = new HashSet<SButton>();
+        private static HashSet<SButton> before = new HashSet<SButton>();
+
+        internal static bool IsDown(SButton button) => down.Contains(button);
+
+        internal static SButtonState State(SButton button)
+        {
+            if (down.Contains(button)) return before.Contains(button) ? SButtonState.Held : SButtonState.Pressed;
+            return before.Contains(button) ? SButtonState.Released : SButtonState.None;
+        }
+
+        internal static void Update()
+        {
+            before = down;
+            down = new HashSet<SButton>(Keyboard.GetState().GetPressedKeys().Select(key => (SButton)(int)key));
+            var mouse = Mouse.GetState();
+            if (mouse.LeftButton == ButtonState.Pressed) down.Add(SButton.MouseLeft);
+            if (mouse.RightButton == ButtonState.Pressed) down.Add(SButton.MouseRight);
+            if (mouse.MiddleButton == ButtonState.Pressed) down.Add(SButton.MouseMiddle);
+            foreach (var button in down.Where(button => !before.Contains(button)).ToArray())
+            {
+                ModEvents.Shared.OnButtonPressed(button);
+            }
+            if (!down.SetEquals(before)) ModEvents.Shared.OnButtonsChanged();
+        }
+    }
+
+    internal static class Hooks
+    {
+        private static bool launched;
+        private static object menu;
+        private static bool world;
+        private static int day;
+        private static int depth;
+
+        internal static void Install(Harmony harmony)
+        {
+            var main = Game.Assembly.GetType("StardewValley.Game1", true);
+            harmony.Patch(AccessTools.DeclaredMethod(main, "Update", new[] { typeof(GameTime) }),
+                postfix: Hook(nameof(AfterUpdate)));
+        }
+
+        private static HarmonyMethod Hook(string name) => new HarmonyMethod(AccessTools.Method(typeof(Hooks), name));
+
+        private static void InstallDrawing(Harmony harmony)
+        {
+            var main = Game.Assembly.GetType("StardewValley.Game1", true);
+            Try(() => harmony.Patch(AccessTools.DeclaredMethod(main, "Draw", new[] { typeof(GameTime) }),
+                prefix: Hook(nameof(BeforeDraw))), "Game1.Draw");
+            foreach (var method in AccessTools.GetDeclaredMethods(main).Where(method => method.Name == "drawHUD"))
+            {
+                Try(() => harmony.Patch(method, prefix: Hook(nameof(BeforeHud)), postfix: Hook(nameof(AfterHud))), "Game1.drawHUD");
+            }
+            var menus = Game.Assembly.GetType("StardewValley.Menus.IClickableMenu", true);
+            foreach (var type in AccessTools.GetTypesFromAssembly(Game.Assembly))
+            {
+                if (!menus.IsAssignableFrom(type) || type.ContainsGenericParameters) continue;
+                var draw = AccessTools.DeclaredMethod(type, "draw", new[] { typeof(SpriteBatch) });
+                if (draw == null || draw.IsAbstract) continue;
+                Try(() => harmony.Patch(draw, prefix: Hook(nameof(BeforeMenu)), finalizer: Hook(nameof(AfterMenu))), type.Name + ".draw");
+            }
+        }
+
+        private static void Try(Action action, string what)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception e)
+            {
+                Log.Write("Could not hook " + what + ": " + e.Message);
+            }
+        }
+
+        private static void AfterUpdate()
+        {
+            try
+            {
+                if (!launched)
+                {
+                    launched = true;
+                    InstallDrawing(new Harmony("StarModding.Drawing"));
+                    Loader.LoadMods();
+                    ModEvents.Shared.OnGameLaunched();
+                }
+                InputState.Update();
+                var current = Game.Menu;
+                if (!ReferenceEquals(current, menu))
+                {
+                    menu = current;
+                    ModEvents.Shared.OnMenuChanged();
+                }
+                var ready = Context.IsWorldReady;
+                if (ready != world)
+                {
+                    world = ready;
+                    day = 0;
+                    if (ready) ModEvents.Shared.OnSaveLoaded();
+                    else ModEvents.Shared.OnReturnedToTitle();
+                }
+                if (ready)
+                {
+                    var today = Game.Get<int>("dayOfMonth");
+                    if (today != day)
+                    {
+                        day = today;
+                        ModEvents.Shared.OnDayStarted();
+                    }
+                }
+                ModEvents.Shared.OnUpdateTicked();
+            }
+            catch (Exception e)
+            {
+                Log.Once("Update hook failed: " + e);
+            }
+        }
+
+        private static void BeforeDraw() => ModEvents.Shared.OnRendering();
+        private static void BeforeHud() => ModEvents.Shared.OnRenderingHud();
+        private static void AfterHud() => ModEvents.Shared.OnRenderedHud();
+
+        private static void BeforeMenu(object __instance, out bool __state)
+        {
+            __state = ReferenceEquals(__instance, Game.Menu);
+            if (__state && depth++ == 0) ModEvents.Shared.OnRenderingActiveMenu();
+        }
+
+        private static void AfterMenu(bool __state)
+        {
+            if (__state && --depth == 0) ModEvents.Shared.OnRenderedActiveMenu();
+        }
+    }
+}
