@@ -157,9 +157,12 @@ public class MainActivity extends Activity {
         super.onResume();
         long played = getPreferences(MODE_PRIVATE).getLong("played", 0);
         StringBuilder out = new StringBuilder();
+        boolean crashed = false;
         ActivityManager manager = getSystemService(ActivityManager.class);
         for (ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(null, 0, 5)) {
             if (exit.getTimestamp() >= played && played > 0 && exit.getProcessName().endsWith(":game")) {
+                crashed = exit.getReason() == ApplicationExitInfo.REASON_CRASH
+                        || exit.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE;
                 out.append("Game closed: reason ").append(exit.getReason())
                         .append(", status ").append(exit.getStatus())
                         .append(' ').append(exit.getDescription()).append('\n');
@@ -188,7 +191,7 @@ public class MainActivity extends Activity {
             }
         }
         File errors = ModHost.errorsFile(this);
-        if (errors.isFile()) {
+        if (errors.isFile() && (crashed || GameLauncher.crashFile(this).isFile())) {
             try {
                 out.append("Errors inside the game:\n")
                         .append(new String(Files.readAllBytes(errors.toPath()), StandardCharsets.UTF_8));
