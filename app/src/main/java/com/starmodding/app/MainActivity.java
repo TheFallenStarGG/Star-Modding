@@ -117,9 +117,9 @@ public class MainActivity extends Activity {
             return;
         }
         getPreferences(MODE_PRIVATE).edit().putString("game", name).apply();
-        gameText.setText("Reading game...");
+        gameText.setText("Unpacking game code...");
         worker.execute(() -> {
-            String report = GameInspector.inspect(getPackageManager(), name);
+            String report = GameInspector.inspect(getPackageManager(), name, getFilesDir(), getCacheDir());
             runOnUiThread(() -> gameText.setText(report));
         });
     }
