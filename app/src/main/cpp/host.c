@@ -1,9 +1,22 @@
 #define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
 #include <jni.h>
 #include <link.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
+
+__attribute__((visibility("default"))) int *__errno_location(void) {
+    return &errno;
+}
+
+__attribute__((visibility("default"))) long sysconf(int name) {
+    if (name == 30) return getpagesize();
+    long (*real)(int) = (long (*)(int)) dlsym(RTLD_NEXT, "sysconf");
+    return real ? real(name) : -1;
+}
 
 typedef struct {
     ElfW(Addr) base;
