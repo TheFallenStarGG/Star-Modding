@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 
@@ -37,6 +38,14 @@ namespace StarModding
             }
         }
 
+        private static void UseAndroidLibc()
+        {
+            var folder = Path.GetDirectoryName(typeof(Host).Assembly.Location);
+            var library = NativeLibrary.Load(File.ReadAllText(Path.Combine(folder, "native.txt")));
+            NativeLibrary.SetDllImportResolver(typeof(Harmony).Assembly, (name, assembly, paths) =>
+                name == "c" || name == "libc" ? library : IntPtr.Zero);
+        }
+
         private static void Record(object sender, FirstChanceExceptionEventArgs args)
         {
             if (busy || logged >= 20)
@@ -66,6 +75,7 @@ namespace StarModding
             try
             {
                 SelectPlatform();
+                UseAndroidLibc();
                 return Test() + " (" + platform + ")";
             }
             catch (Exception e)
