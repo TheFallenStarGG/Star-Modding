@@ -49,6 +49,7 @@ final class GameInspector {
                             File folder = new File(new File(files, "game"), name);
                             File temp = new File(cache, "store.tmp");
                             out.append(unpack(zip, entry, temp, folder, stamp)).append('\n');
+                            out.append("  .NET runtime: ").append(runtimeVersion(folder)).append('\n');
                         }
                     }
                 }
@@ -60,6 +61,19 @@ final class GameInspector {
         } catch (IOException | RuntimeException e) {
             return "Could not read game: " + e.getMessage();
         }
+    }
+
+    private static String runtimeVersion(File folder) throws IOException {
+        File library = new File(folder, "System.Private.CoreLib.dll");
+        if (!library.isFile()) return "unknown";
+        String text = new String(Files.readAllBytes(library.toPath()), StandardCharsets.UTF_16LE);
+        String key = "ProductVersion";
+        int start = text.indexOf(key);
+        if (start < 0) return "unknown";
+        start += key.length();
+        while (start < text.length() && text.charAt(start) == 0) start++;
+        int end = text.indexOf(0, start);
+        return end < 0 ? "unknown" : text.substring(start, end);
     }
 
     private static String unpack(ZipFile zip, ZipEntry entry, File temp, File folder, String stamp) throws IOException {
