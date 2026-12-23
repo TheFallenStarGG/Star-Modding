@@ -125,10 +125,7 @@ public class GameLauncher extends AppComponentFactory {
             }
         };
         ApplicationInfo patched = new ApplicationInfo(info);
-        patched.sourceDir = RuntimePatcher.build(application, info);
-        patched.publicSourceDir = patched.sourceDir;
-        patched.splitSourceDirs = null;
-        patched.splitPublicSourceDirs = null;
+        patched.nativeLibraryDir = RuntimePatcher.build(application, info);
         Context runtime = new ContextWrapper(context) {
             @Override
             public ApplicationInfo getApplicationInfo() {
@@ -140,7 +137,7 @@ public class GameLauncher extends AppComponentFactory {
                 return this;
             }
         };
-        startRuntime(code, runtime, patched, new String[]{patched.sourceDir});
+        startRuntime(code, runtime, patched, apks.toArray(new String[0]));
         setGameContext(code, new ContextWrapper(context) {
             @Override
             public String getPackageName() {
