@@ -162,6 +162,9 @@ public class MainActivity extends Activity {
                 out.append("Game closed: reason ").append(exit.getReason())
                         .append(", status ").append(exit.getStatus())
                         .append(' ').append(exit.getDescription()).append('\n');
+                if (exit.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+                    out.append(CrashReport.read(exit));
+                }
                 break;
             }
         }
