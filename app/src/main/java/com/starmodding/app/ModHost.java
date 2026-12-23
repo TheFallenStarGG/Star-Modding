@@ -54,6 +54,9 @@ final class ModHost {
             File harmony = extract(context, "0Harmony.dll");
             File host = extract(context, "StarHost.dll");
             System.loadLibrary("starhost");
+            String library = context.getApplicationInfo().nativeLibraryDir + "/libstarhost.so";
+            Files.write(new File(context.getCodeCacheDir(), "native.txt").toPath(),
+                    library.getBytes(StandardCharsets.UTF_8));
             int extra = loadMissing(context, game);
             run(harmony.getAbsolutePath());
             status = "Extra .NET files loaded: " + extra + "\n" + run(host.getAbsolutePath())
