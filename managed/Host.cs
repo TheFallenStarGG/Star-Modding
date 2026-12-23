@@ -66,12 +66,20 @@ namespace StarModding
             try
             {
                 SelectPlatform();
-                return Test() + " (" + platform + ")";
+                var result = Test() + " (" + platform + ")";
+                LoadMods();
+                return result;
             }
             catch (Exception e)
             {
-                return "Harmony failed (" + platform + "): " + e;
+                return "Mod host failed (" + platform + "): " + e;
             }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void LoadMods()
+        {
+            StardewModdingAPI.Loader.Start(Path.GetDirectoryName(typeof(Host).Assembly.Location));
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
