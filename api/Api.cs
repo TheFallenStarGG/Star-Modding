@@ -72,6 +72,8 @@ namespace StardewModdingAPI
         IReflectionHelper Reflection { get; }
         ICommandHelper ConsoleCommands { get; }
         IContentPackHelper ContentPacks { get; }
+        IGameContentHelper GameContent { get; }
+        IModContentHelper ModContent { get; }
         TConfig ReadConfig<TConfig>() where TConfig : class, new();
         void WriteConfig<TConfig>(TConfig config) where TConfig : class, new();
     }
@@ -102,12 +104,6 @@ namespace StardewModdingAPI
         bool IsLoaded(string uniqueID);
         object GetApi(string uniqueID);
         TInterface GetApi<TInterface>(string uniqueID) where TInterface : class;
-    }
-
-    public interface IAssetName
-    {
-        string Name { get; }
-        bool IsEquivalentTo(string assetName, bool useBaseName = false);
     }
 }
 
