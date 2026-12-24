@@ -203,6 +203,11 @@ namespace StardewModdingAPI
 
     public enum SButtonState { None, Pressed, Held, Released }
 
+    public static class InputStatusExtensions
+    {
+        public static bool IsDown(this SButtonState state) => state == SButtonState.Pressed || state == SButtonState.Held;
+    }
+
     public static class SButtonExtensions
     {
         private const int ControllerOffset = 2000;
