@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using HarmonyLib;
 using StardewModdingAPI.Events;
+using StardewModdingAPI.Framework.Logging;
 using StardewModdingAPI.Utilities;
 
 namespace StardewModdingAPI
@@ -20,7 +21,7 @@ namespace StardewModdingAPI
 
         internal static void Write(string text)
         {
-            if (lines++ >= 100) return;
+            if (lines++ >= 500) return;
             File.AppendAllText(Path, text.Substring(0, Math.Min(text.Length, 900)) + "\n");
         }
 
@@ -48,37 +49,80 @@ namespace StardewModdingAPI
             Hooks.Install(new Harmony("StarModding.Loader"));
         }
 
+        internal static readonly List<ModInfo> Registry = new List<ModInfo>();
+
+        internal static ModInfo Find(string id)
+        {
+            return Registry.FirstOrDefault(info => string.Equals(info.Manifest.UniqueID, id, StringComparison.OrdinalIgnoreCase));
+        }
+
         internal static void LoadMods()
         {
             Log.Write("Loading mods");
             if (!Directory.Exists(mods)) return;
+            var found = new List<(string Folder, Manifest Manifest)>();
             foreach (var folder in Directory.GetDirectories(mods).OrderBy(path => path))
             {
-                var name = Path.GetFileName(folder);
                 try
                 {
-                    Load(folder);
-                }
-                catch (ReflectionTypeLoadException e)
-                {
-                    Log.Write(name + " failed: " + e.LoaderExceptions.FirstOrDefault());
+                    found.Add((folder, ReadManifest(folder)));
                 }
                 catch (Exception e)
                 {
-                    Log.Write(name + " failed: " + e);
+                    Log.Write(Path.GetFileName(folder) + " failed: " + e.Message);
                 }
             }
+
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void Visit((string Folder, Manifest Manifest) entry)
+            {
+                if (!visited.Add(entry.Manifest.UniqueID ?? entry.Folder)) return;
+                foreach (var dependency in entry.Manifest.Dependencies)
+                {
+                    foreach (var other in found.Where(other => string.Equals(other.Manifest.UniqueID, dependency.UniqueID, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        Visit(other);
+                    }
+                }
+                TryLoad(entry.Folder, entry.Manifest);
+            }
+
+            foreach (var entry in found) Visit(entry);
         }
 
-        private static void Load(string folder)
+        private static Manifest ReadManifest(string folder)
         {
             var file = Directory.GetFiles(folder)
                 .First(path => Path.GetFileName(path).Equals("manifest.json", StringComparison.OrdinalIgnoreCase));
-            var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(file), Json.Options);
+            return JsonSerializer.Deserialize<ManifestData>(File.ReadAllText(file), Json.Options).ToManifest();
+        }
+
+        private static void TryLoad(string folder, Manifest manifest)
+        {
+            try
+            {
+                Load(folder, manifest);
+            }
+            catch (ReflectionTypeLoadException e)
+            {
+                Log.Write(manifest.Name + " failed: " + e.LoaderExceptions.FirstOrDefault());
+            }
+            catch (Exception e)
+            {
+                Log.Write(manifest.Name + " failed: " + e);
+            }
+        }
+
+        private static void Load(string folder, Manifest manifest)
+        {
             if (manifest.EntryDll == null)
             {
                 Log.Write(manifest.Name + " skipped: content packs are not supported yet");
                 return;
+            }
+            foreach (var dependency in manifest.Dependencies.Where(dependency => dependency.IsRequired && Find(dependency.UniqueID) == null))
+            {
+                Log.Write(manifest.Name + " warning: required mod " + dependency.UniqueID + " is not loaded");
             }
             var bytes = File.ReadAllBytes(Path.Combine(folder, manifest.EntryDll));
             Rename(bytes, "Stardew Valley", "StardewValley");
@@ -89,6 +133,7 @@ namespace StardewModdingAPI
             mod.Monitor = new Monitor(manifest.Name);
             mod.Helper = new Helper(folder, manifest.UniqueID, Path.Combine(mods, "..", "Data"));
             mod.Entry(mod.Helper);
+            Registry.Add(new ModInfo(manifest, mod));
             Log.Write(manifest.Name + " loaded");
         }
 
@@ -104,11 +149,102 @@ namespace StardewModdingAPI
         }
     }
 
+    internal class ManifestData
+    {
+        public string Name { get; set; }
+        public string Description { get; set; }
+        public string Author { get; set; }
+        public ISemanticVersion Version { get; set; }
+        public ISemanticVersion MinimumApiVersion { get; set; }
+        public ISemanticVersion MinimumGameVersion { get; set; }
+        public string UniqueID { get; set; }
+        public string EntryDll { get; set; }
+        public ContentPackForData ContentPackFor { get; set; }
+        public DependencyData[] Dependencies { get; set; }
+        public string[] UpdateKeys { get; set; }
+
+        [JsonExtensionData]
+        public Dictionary<string, object> ExtraFields { get; set; }
+
+        internal Manifest ToManifest()
+        {
+            return new Manifest
+            {
+                Name = Name,
+                Description = Description,
+                Author = Author,
+                Version = Version,
+                MinimumApiVersion = MinimumApiVersion,
+                MinimumGameVersion = MinimumGameVersion,
+                UniqueID = UniqueID,
+                EntryDll = EntryDll,
+                ContentPackFor = ContentPackFor,
+                Dependencies = Dependencies ?? Array.Empty<DependencyData>(),
+                UpdateKeys = UpdateKeys ?? Array.Empty<string>(),
+                ExtraFields = ExtraFields ?? new Dictionary<string, object>()
+            };
+        }
+    }
+
+    internal class ContentPackForData : IManifestContentPackFor
+    {
+        public string UniqueID { get; set; }
+        public ISemanticVersion MinimumVersion { get; set; }
+    }
+
+    internal class DependencyData : IManifestDependency
+    {
+        public string UniqueID { get; set; }
+        public ISemanticVersion MinimumVersion { get; set; }
+        public bool IsRequired { get; set; } = true;
+    }
+
     internal class Manifest : IManifest
     {
         public string Name { get; set; }
+        public string Description { get; set; }
+        public string Author { get; set; }
+        public ISemanticVersion Version { get; set; }
+        public ISemanticVersion MinimumApiVersion { get; set; }
+        public ISemanticVersion MinimumGameVersion { get; set; }
         public string UniqueID { get; set; }
         public string EntryDll { get; set; }
+        public IManifestContentPackFor ContentPackFor { get; set; }
+        public IManifestDependency[] Dependencies { get; set; }
+        public string[] UpdateKeys { get; set; }
+        public IDictionary<string, object> ExtraFields { get; set; }
+    }
+
+    internal class ModInfo : IModInfo
+    {
+        internal Mod Mod { get; }
+        public IManifest Manifest { get; }
+        public bool IsContentPack => false;
+
+        internal ModInfo(IManifest manifest, Mod mod)
+        {
+            Manifest = manifest;
+            Mod = mod;
+        }
+    }
+
+    internal class VersionConverter : JsonConverter<ISemanticVersion>
+    {
+        public override ISemanticVersion Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.String) return new SemanticVersion(reader.GetString());
+            using var document = JsonDocument.ParseValue(ref reader);
+            var fields = document.RootElement.EnumerateObject()
+                .ToDictionary(field => field.Name, field => field.Value, StringComparer.OrdinalIgnoreCase);
+            int Number(string name) => fields.TryGetValue(name, out var value) ? value.GetInt32() : 0;
+            var tag = fields.TryGetValue("PrereleaseTag", out var found) ? found.GetString() : null;
+            return new SemanticVersion(Number("MajorVersion"), Number("MinorVersion"), Number("PatchVersion"), tag);
+        }
+
+        public override void Write(Utf8JsonWriter writer, ISemanticVersion value, JsonSerializerOptions options)
+        {
+            writer.WriteStringValue(value.ToString());
+        }
     }
 
     internal static class Json
@@ -120,7 +256,7 @@ namespace StardewModdingAPI
             ReadCommentHandling = JsonCommentHandling.Skip,
             WriteIndented = true,
             IncludeFields = true,
-            Converters = { new JsonStringEnumConverter(), new KeybindConverter() }
+            Converters = { new JsonStringEnumConverter(), new KeybindConverter(), new VersionConverter() }
         };
     }
 
@@ -146,9 +282,26 @@ namespace StardewModdingAPI
             this.name = name;
         }
 
+        public bool IsVerbose => false;
+
         public void Log(string message, LogLevel level = LogLevel.Trace)
         {
+            if (level >= LogLevel.Info) StardewModdingAPI.Log.Write("[" + name + "] " + message);
+        }
+
+        public void LogOnce(string message, LogLevel level = LogLevel.Trace)
+        {
             if (level >= LogLevel.Info) StardewModdingAPI.Log.Once("[" + name + "] " + message);
+        }
+
+        public void VerboseLog(string message)
+        {
+            if (IsVerbose) Log(message);
+        }
+
+        public void VerboseLog(ref VerboseLogStringHandler message)
+        {
+            if (IsVerbose) Log(message.ToString());
         }
     }
 
@@ -159,10 +312,12 @@ namespace StardewModdingAPI
 
         internal Helper(string folder, string id, string dataRoot)
         {
+            ModID = id;
             DirectoryPath = folder;
             data = Path.Combine(dataRoot, id);
         }
 
+        public string ModID { get; }
         public string DirectoryPath { get; }
         public IModEvents Events => ModEvents.Shared;
         public IInputHelper Input => this;
@@ -199,9 +354,20 @@ namespace StardewModdingAPI
             File.WriteAllText(Path.Combine(data, key + ".json"), JsonSerializer.Serialize(model, Json.Options));
         }
 
+        public IEnumerable<IModInfo> GetAll() => Loader.Registry.ToArray();
+        IModInfo IModRegistry.Get(string uniqueID) => Loader.Find(uniqueID);
+        public bool IsLoaded(string uniqueID) => Loader.Find(uniqueID) != null;
+
+        public object GetApi(string uniqueID)
+        {
+            var target = Loader.Find(uniqueID);
+            if (target == null) return null;
+            return target.Mod.GetApi(Loader.Find(ModID)) ?? target.Mod.GetApi();
+        }
+
         public TInterface GetApi<TInterface>(string uniqueID) where TInterface : class
         {
-            return null;
+            return GetApi(uniqueID) as TInterface;
         }
 
         public bool IsDown(SButton button) => InputState.IsDown(button);
@@ -215,7 +381,7 @@ namespace StardewModdingAPI
         {
         }
 
-        public Translation Get(string key)
+        Translation ITranslationHelper.Get(string key)
         {
             var type = Game.Assembly.GetType("StardewValley.LocalizedContentManager");
             var property = type == null ? null : AccessTools.Property(type, "CurrentLanguageCode");
