@@ -80,6 +80,8 @@ namespace StardewModdingAPI
             harmony.Patch(AccessTools.DeclaredMethod(main, "Update", new[] { typeof(GameTime) }),
                 prefix: Hook(nameof(BeforeUpdate)), postfix: Hook(nameof(AfterUpdate)));
             Try(() => ContentPipeline.Install(harmony), "content loading");
+            Try(() => LoadStages.Install(harmony), "load stages");
+            Try(() => Network.Install(harmony), "multiplayer messages");
         }
 
         private static HarmonyMethod Hook(string name) => new HarmonyMethod(AccessTools.Method(typeof(Hooks), name));
@@ -122,10 +124,20 @@ namespace StardewModdingAPI
 
         private static IEnumerator<int> Saving(IEnumerator<int> save)
         {
-            if (Context.IsWorldReady) ModEvents.Shared.OnDayEnding();
-            ModEvents.Shared.OnSaving();
+            var creating = LoadStages.Creating;
+            if (creating) ModEvents.Shared.OnSaveCreating();
+            else
+            {
+                if (Context.IsWorldReady) ModEvents.Shared.OnDayEnding();
+                ModEvents.Shared.OnSaving();
+            }
             while (save.MoveNext()) yield return save.Current;
-            ModEvents.Shared.OnSaved();
+            if (creating)
+            {
+                LoadStages.SaveFileCreated();
+                ModEvents.Shared.OnSaveCreated();
+            }
+            else ModEvents.Shared.OnSaved();
         }
 
         private static void Track(bool ready)
@@ -146,6 +158,7 @@ namespace StardewModdingAPI
             if (!Launched) return;
             try
             {
+                InputState.Update();
                 ModEvents.Shared.OnUnvalidatedUpdateTicking();
                 ModEvents.Shared.OnUpdateTicking();
                 if (Clock.Ticks % 60 == 0) ModEvents.Shared.OnOneSecondUpdateTicking();
@@ -165,6 +178,18 @@ namespace StardewModdingAPI
             catch (Exception e)
             {
                 Log.Once("Language check failed: " + e);
+            }
+        }
+
+        private static void UpdatePeers(bool ready)
+        {
+            try
+            {
+                Network.Update(ready);
+            }
+            catch (Exception e)
+            {
+                Log.Once("Multiplayer tracking failed: " + e);
             }
         }
 
@@ -203,13 +228,13 @@ namespace StardewModdingAPI
                     InstallDrawing(new Harmony("StarModding.Drawing"));
                     InstallSaving(new Harmony("StarModding.Saving"));
                     Try(ContentPipeline.Adopt, "existing content managers");
+                    Try(StarModHooks.Install, "game hooks");
                     Loader.LoadMods();
                     ContentPipeline.Active = true;
                     ModEvents.Shared.OnGameLaunched();
                     Try(ContentPipeline.ApplyToLoaded, "already loaded assets");
                 }
                 CheckLocale();
-                InputState.Update();
                 var current = Game.Menu;
                 if (!ReferenceEquals(current, menu))
                 {
@@ -223,8 +248,16 @@ namespace StardewModdingAPI
                     world = ready;
                     day = 0;
                     time = 0;
-                    if (ready) ModEvents.Shared.OnSaveLoaded();
-                    else ModEvents.Shared.OnReturnedToTitle();
+                    if (ready)
+                    {
+                        LoadStages.Set(Enums.LoadStage.Loaded);
+                        ModEvents.Shared.OnSaveLoaded();
+                    }
+                    else
+                    {
+                        LoadStages.WorldClosed();
+                        ModEvents.Shared.OnReturnedToTitle();
+                    }
                 }
                 if (ready)
                 {
@@ -233,6 +266,7 @@ namespace StardewModdingAPI
                     {
                         day = today;
                         ModEvents.Shared.OnDayStarted();
+                        LoadStages.Set(Enums.LoadStage.Ready);
                     }
                     var now = Game.Get<int>("timeOfDay");
                     if (now != time)
@@ -243,6 +277,7 @@ namespace StardewModdingAPI
                     }
                 }
                 Track(ready);
+                UpdatePeers(ready);
                 ModEvents.Shared.OnUnvalidatedUpdateTicked();
                 ModEvents.Shared.OnUpdateTicked();
                 if (Clock.Ticks % 60 == 0) ModEvents.Shared.OnOneSecondUpdateTicked();
