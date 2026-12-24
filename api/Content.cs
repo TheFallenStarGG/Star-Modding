@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Content;
 using Microsoft.Xna.Framework.Graphics;
+using StardewValley;
 using StardewModdingAPI.Utilities;
 
 namespace StardewModdingAPI
@@ -16,6 +17,7 @@ namespace StardewModdingAPI
         string Name { get; }
         string BaseName { get; }
         string LocaleCode { get; }
+        LocalizedContentManager.LanguageCode? LanguageCode { get; }
         bool IsEquivalentTo(string assetName, bool useBaseName = false);
         bool IsEquivalentTo(IAssetName assetName, bool useBaseName = false);
         bool StartsWith(string prefix, bool allowPartialWord = true, bool allowSubfolder = true);
@@ -64,6 +66,11 @@ namespace StardewModdingAPI
     public interface IGameContentHelper : IModLinked
     {
         string CurrentLocale { get; }
+        LocalizedContentManager.LanguageCode CurrentLocaleConstant { get; }
+        bool InvalidateCache(string key);
+        bool InvalidateCache(IAssetName assetName);
+        bool InvalidateCache<TData>();
+        bool InvalidateCache(Func<IAssetInfo, bool> predicate);
         IAssetName ParseAssetName(string rawName);
         TData Load<TData>(string key);
         TData Load<TData>(IAssetName assetName);
@@ -103,6 +110,7 @@ namespace StardewModdingAPI
         public string Name { get; }
         public string BaseName { get; }
         public string LocaleCode { get; }
+        public LocalizedContentManager.LanguageCode? LanguageCode => Languages.Code(LocaleCode);
 
         private static bool Same(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
@@ -365,6 +373,28 @@ namespace StardewModdingAPI
             }
         }
 
+        public LocalizedContentManager.LanguageCode CurrentLocaleConstant => LocalizedContentManager.CurrentLanguageCode;
+
+        public bool InvalidateCache(string key)
+        {
+            var name = new AssetName(key);
+            return ContentPipeline.Invalidate(info => info.Name.IsEquivalentTo(name) || info.NameWithoutLocale.IsEquivalentTo(name));
+        }
+
+        public bool InvalidateCache(IAssetName assetName)
+        {
+            if (assetName == null) throw new ArgumentNullException(nameof(assetName));
+            return InvalidateCache(assetName.Name);
+        }
+
+        public bool InvalidateCache<TData>() => ContentPipeline.Invalidate(info => typeof(TData).IsAssignableFrom(info.DataType));
+
+        public bool InvalidateCache(Func<IAssetInfo, bool> predicate)
+        {
+            if (predicate == null) throw new ArgumentNullException(nameof(predicate));
+            return ContentPipeline.Invalidate(predicate);
+        }
+
         public IAssetName ParseAssetName(string rawName) => new AssetName(rawName);
         public TData Load<TData>(string key) => Content.Load<TData>(new AssetName(key).Name);
         public TData Load<TData>(IAssetName assetName) => Content.Load<TData>(assetName.Name);
@@ -402,7 +432,12 @@ namespace StardewModdingAPI
 
         public string ModID { get; }
 
-        public TData Load<TData>(string relativePath)
+        public TData Load<TData>(string relativePath) => Read<TData>(relativePath, true);
+
+        /// <summary>Load a copy which isn't shared with the mod, so other mods can safely edit it.</summary>
+        internal TData LoadFresh<TData>(string relativePath) => Read<TData>(relativePath, false);
+
+        private TData Read<TData>(string relativePath, bool shared)
         {
             var path = JsonFiles.Resolve(folder, relativePath);
             if (!File.Exists(path)) throw new ContentLoadException("The mod file '" + relativePath + "' doesn't exist");
@@ -411,7 +446,7 @@ namespace StardewModdingAPI
             {
                 return JsonSerializer.Deserialize<TData>(File.ReadAllText(path), Json.Options);
             }
-            if (cache.TryGetValue((path, typeof(TData)), out var found) && !(found is Texture2D old && old.IsDisposed))
+            if ((shared || extension == ".xnb") && cache.TryGetValue((path, typeof(TData)), out var found) && !(found is Texture2D old && old.IsDisposed))
             {
                 return (TData)found;
             }
@@ -431,7 +466,7 @@ namespace StardewModdingAPI
                 loaded = xnb.Load<TData>(Path.ChangeExtension(Path.GetRelativePath(folder, path), null));
             }
             else throw new NotSupportedException("Star Modding can't load " + extension + " files yet");
-            cache[(path, typeof(TData))] = loaded;
+            if (shared || extension == ".xnb") cache[(path, typeof(TData))] = loaded;
             return (TData)loaded;
         }
 
