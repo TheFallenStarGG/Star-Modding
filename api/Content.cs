@@ -43,6 +43,7 @@ namespace StardewModdingAPI
         TData GetData<TData>();
         IAssetDataForDictionary<TKey, TValue> AsDictionary<TKey, TValue>();
         IAssetDataForImage AsImage();
+        IAssetDataForMap AsMap();
     }
 
     public interface IAssetDataForDictionary<TKey, TValue> : IAssetData<IDictionary<TKey, TValue>>
@@ -253,6 +254,7 @@ namespace StardewModdingAPI
         }
 
         public IAssetDataForImage AsImage() => new ImageData(Box, Name, DataType);
+        public IAssetDataForMap AsMap() => new MapData(Box, Name, DataType);
     }
 
     internal class DictionaryData<TKey, TValue> : AssetData<IDictionary<TKey, TValue>>, IAssetDataForDictionary<TKey, TValue>
