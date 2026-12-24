@@ -23,7 +23,12 @@ namespace StardewModdingAPI.Events
     public class RenderedHudEventArgs : EventArgs { public SpriteBatch SpriteBatch => Game.SpriteBatch; }
     public class RenderingActiveMenuEventArgs : EventArgs { public SpriteBatch SpriteBatch => Game.SpriteBatch; }
     public class RenderedActiveMenuEventArgs : EventArgs { public SpriteBatch SpriteBatch => Game.SpriteBatch; }
-    public class MenuChangedEventArgs : EventArgs { }
+    public class MenuChangedEventArgs : EventArgs
+    {
+        public StardewValley.Menus.IClickableMenu OldMenu { get; internal set; }
+        public StardewValley.Menus.IClickableMenu NewMenu { get; internal set; }
+    }
+
     public class GameLaunchedEventArgs : EventArgs { }
     public class SaveLoadedEventArgs : EventArgs { }
     public class DayStartedEventArgs : EventArgs { }
@@ -126,6 +131,8 @@ namespace StardewModdingAPI.Events
         IGameLoopEvents GameLoop { get; }
         IInputEvents Input { get; }
         IContentEvents Content { get; }
+        IPlayerEvents Player { get; }
+        IWorldEvents World { get; }
         ISpecializedEvents Specialized { get; }
     }
 
@@ -175,7 +182,7 @@ namespace StardewModdingAPI.Events
         event EventHandler<UnvalidatedUpdateTickedEventArgs> UnvalidatedUpdateTicked;
     }
 
-    internal class ModEvents : IModEvents, IDisplayEvents, IGameLoopEvents, IInputEvents, IContentEvents, ISpecializedEvents
+    internal partial class ModEvents : IModEvents, IDisplayEvents, IGameLoopEvents, IInputEvents, IContentEvents, ISpecializedEvents
     {
         internal static readonly ModEvents Shared = new ModEvents();
 
@@ -232,7 +239,11 @@ namespace StardewModdingAPI.Events
             }
         }
 
-        internal void OnMenuChanged() => Raise(MenuChanged, new MenuChangedEventArgs());
+        internal void OnMenuChanged(object before, object after) => Raise(MenuChanged, new MenuChangedEventArgs
+        {
+            OldMenu = (StardewValley.Menus.IClickableMenu)before,
+            NewMenu = (StardewValley.Menus.IClickableMenu)after
+        });
         internal void OnRendering() => Raise(Rendering, new RenderingEventArgs());
         internal void OnRenderingHud() => Raise(RenderingHud, new RenderingHudEventArgs());
         internal void OnRenderedHud() => Raise(RenderedHud, new RenderedHudEventArgs());
