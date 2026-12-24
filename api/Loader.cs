@@ -51,6 +51,9 @@ namespace StardewModdingAPI
         }
 
         internal static readonly List<ModInfo> Registry = new List<ModInfo>();
+        private static readonly Dictionary<Assembly, Mod> owners = new Dictionary<Assembly, Mod>();
+
+        internal static Mod OwnerOf(Assembly assembly) => owners.TryGetValue(assembly, out var mod) ? mod : null;
 
         internal static ModInfo Find(string id)
         {
@@ -59,7 +62,6 @@ namespace StardewModdingAPI
 
         internal static void LoadMods()
         {
-            Probe.Run();
             Log.Write("Loading mods");
             if (!Directory.Exists(mods)) return;
             var found = new List<(string Folder, Manifest Manifest)>();
@@ -147,6 +149,7 @@ namespace StardewModdingAPI
             mod.ModManifest = manifest;
             mod.Monitor = new Monitor(manifest.Name);
             mod.Helper = new Helper(folder, manifest.UniqueID, Path.Combine(mods, "..", "Data"));
+            owners[type.Assembly] = mod;
             mod.Entry(mod.Helper);
             Registry.Add(new ModInfo(manifest, mod, null));
             Log.Write(manifest.Name + " loaded");
