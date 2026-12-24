@@ -7,12 +7,14 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using HarmonyLib;
+using StardewValley;
 
 namespace StardewModdingAPI
 {
     public interface ITranslationHelper : IModLinked
     {
         string Locale { get; }
+        LocalizedContentManager.LanguageCode LocaleEnum { get; }
         IEnumerable<Translation> GetTranslations();
         Translation Get(string key);
         Translation Get(string key, object tokens);
@@ -106,6 +108,7 @@ namespace StardewModdingAPI
         public string ModID { get; }
 
         public string Locale => GameLocale;
+        public LocalizedContentManager.LanguageCode LocaleEnum => LocalizedContentManager.CurrentLanguageCode;
 
         internal static string GameLocale
         {
