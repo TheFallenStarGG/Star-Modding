@@ -36,10 +36,26 @@ namespace StardewModdingAPI
             return reader();
         }
 
+        private static readonly Dictionary<(Type, string), Func<object, object>> members = new Dictionary<(Type, string), Func<object, object>>();
+
         internal static object Member(object target, string name)
         {
-            var property = AccessTools.Property(target.GetType(), name);
-            return property != null ? property.GetValue(target) : AccessTools.Field(target.GetType(), name).GetValue(target);
+            var key = (target.GetType(), name);
+            if (!members.TryGetValue(key, out var reader))
+            {
+                var property = AccessTools.Property(key.Item1, name);
+                if (property != null)
+                {
+                    reader = property.GetValue;
+                }
+                else
+                {
+                    var field = AccessTools.Field(key.Item1, name) ?? throw new MissingMemberException(key.Item1.FullName, name);
+                    reader = field.GetValue;
+                }
+                members[key] = reader;
+            }
+            return reader(target);
         }
 
         internal static T Get<T>(string name) => (T)Read(name);
@@ -111,6 +127,19 @@ namespace StardewModdingAPI
             ModEvents.Shared.OnSaved();
         }
 
+        private static void Track(bool ready)
+        {
+            try
+            {
+                if (ready) Tracker.Update();
+                else Tracker.Reset();
+            }
+            catch (Exception e)
+            {
+                Log.Once("Change tracking failed: " + e);
+            }
+        }
+
         private static void BeforeUpdate()
         {
             if (!Launched) return;
@@ -167,8 +196,9 @@ namespace StardewModdingAPI
                 var current = Game.Menu;
                 if (!ReferenceEquals(current, menu))
                 {
+                    var previous = menu;
                     menu = current;
-                    ModEvents.Shared.OnMenuChanged();
+                    ModEvents.Shared.OnMenuChanged(previous, current);
                 }
                 var ready = Context.IsWorldReady;
                 if (ready != world)
@@ -195,6 +225,7 @@ namespace StardewModdingAPI
                         if (old != 0) ModEvents.Shared.OnTimeChanged(old, now);
                     }
                 }
+                Track(ready);
                 ModEvents.Shared.OnUnvalidatedUpdateTicked();
                 ModEvents.Shared.OnUpdateTicked();
                 if (Clock.Ticks % 60 == 0) ModEvents.Shared.OnOneSecondUpdateTicked();
