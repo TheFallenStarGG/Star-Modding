@@ -36,6 +36,12 @@ namespace StardewModdingAPI
             return reader();
         }
 
+        internal static object Member(object target, string name)
+        {
+            var property = AccessTools.Property(target.GetType(), name);
+            return property != null ? property.GetValue(target) : AccessTools.Field(target.GetType(), name).GetValue(target);
+        }
+
         internal static T Get<T>(string name) => (T)Read(name);
         internal static object Menu => Read("activeClickableMenu");
         internal static SpriteBatch SpriteBatch => Get<SpriteBatch>("spriteBatch");
@@ -43,7 +49,8 @@ namespace StardewModdingAPI
 
     internal static class Hooks
     {
-        private static bool launched;
+        internal static bool Launched { get; private set; }
+        internal static bool Drawing { get; private set; }
         private static object menu;
         private static bool world;
         private static int day;
@@ -64,7 +71,7 @@ namespace StardewModdingAPI
         {
             var main = Game.Assembly.GetType("StardewValley.Game1", true);
             Try(() => harmony.Patch(AccessTools.DeclaredMethod(main, "Draw", new[] { typeof(GameTime) }),
-                prefix: Hook(nameof(BeforeDraw))), "Game1.Draw");
+                prefix: Hook(nameof(BeforeDraw)), finalizer: Hook(nameof(AfterDraw))), "Game1.Draw");
             foreach (var method in AccessTools.GetDeclaredMethods(main).Where(method => method.Name == "drawHUD"))
             {
                 Try(() => harmony.Patch(method, prefix: Hook(nameof(BeforeHud)), postfix: Hook(nameof(AfterHud))), "Game1.drawHUD");
@@ -106,7 +113,7 @@ namespace StardewModdingAPI
 
         private static void BeforeUpdate()
         {
-            if (!launched) return;
+            if (!Launched) return;
             try
             {
                 ModEvents.Shared.OnUnvalidatedUpdateTicking();
@@ -148,9 +155,9 @@ namespace StardewModdingAPI
         {
             try
             {
-                if (!launched)
+                if (!Launched)
                 {
-                    launched = true;
+                    Launched = true;
                     InstallDrawing(new Harmony("StarModding.Drawing"));
                     InstallSaving(new Harmony("StarModding.Saving"));
                     Loader.LoadMods();
@@ -200,7 +207,13 @@ namespace StardewModdingAPI
             }
         }
 
-        private static void BeforeDraw() => ModEvents.Shared.OnRendering();
+        private static void BeforeDraw()
+        {
+            Drawing = true;
+            ModEvents.Shared.OnRendering();
+        }
+
+        private static void AfterDraw() => Drawing = false;
         private static void BeforeHud() => ModEvents.Shared.OnRenderingHud();
         private static void AfterHud() => ModEvents.Shared.OnRenderedHud();
 
