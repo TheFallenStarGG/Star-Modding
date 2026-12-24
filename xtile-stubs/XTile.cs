@@ -1,0 +1,10 @@
+namespace xTile
+{
+    public class Map { }
+}
+
+namespace xTile.Dimensions
+{
+    public struct Location { }
+    public struct Rectangle { }
+}
