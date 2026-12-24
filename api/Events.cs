@@ -122,6 +122,7 @@ namespace StardewModdingAPI.Events
 
     public class AssetsInvalidatedEventArgs : EventArgs
     {
+        public IReadOnlySet<IAssetName> Names { get; internal set; }
         public IReadOnlySet<IAssetName> NamesWithoutLocale { get; internal set; }
     }
 
@@ -173,7 +174,10 @@ namespace StardewModdingAPI.Events
 
     public interface IContentEvents
     {
+        event EventHandler<AssetRequestedEventArgs> AssetRequested;
+        event EventHandler<AssetReadyEventArgs> AssetReady;
         event EventHandler<AssetsInvalidatedEventArgs> AssetsInvalidated;
+        event EventHandler<LocaleChangedEventArgs> LocaleChanged;
     }
 
     public interface ISpecializedEvents
@@ -217,12 +221,6 @@ namespace StardewModdingAPI.Events
         public event EventHandler<MouseWheelScrolledEventArgs> MouseWheelScrolled;
         public event EventHandler<UnvalidatedUpdateTickingEventArgs> UnvalidatedUpdateTicking;
         public event EventHandler<UnvalidatedUpdateTickedEventArgs> UnvalidatedUpdateTicked;
-        public event EventHandler<AssetsInvalidatedEventArgs> AssetsInvalidated
-        {
-            add { }
-            remove { }
-        }
-
         private static void Raise<T>(EventHandler<T> handlers, T args)
         {
             if (handlers == null) return;
