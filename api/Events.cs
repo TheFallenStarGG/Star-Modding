@@ -91,12 +91,18 @@ namespace StardewModdingAPI.Events
     public class ButtonPressedEventArgs : EventArgs
     {
         public SButton Button { get; internal set; }
+        public ICursorPosition Cursor { get; internal set; }
+        public bool IsSuppressed() => InputState.IsSuppressed(Button);
+        public bool IsSuppressed(SButton button) => InputState.IsSuppressed(button);
         public bool IsDown(SButton button) => InputState.IsDown(button);
     }
 
     public class ButtonReleasedEventArgs : EventArgs
     {
         public SButton Button { get; internal set; }
+        public ICursorPosition Cursor { get; internal set; }
+        public bool IsSuppressed() => InputState.IsSuppressed(Button);
+        public bool IsSuppressed(SButton button) => InputState.IsSuppressed(button);
         public bool IsDown(SButton button) => InputState.IsDown(button);
     }
 
@@ -105,6 +111,7 @@ namespace StardewModdingAPI.Events
         public IEnumerable<SButton> Pressed { get; internal set; }
         public IEnumerable<SButton> Held { get; internal set; }
         public IEnumerable<SButton> Released { get; internal set; }
+        public ICursorPosition Cursor { get; internal set; }
     }
 
     public class MouseWheelScrolledEventArgs : EventArgs
@@ -112,6 +119,7 @@ namespace StardewModdingAPI.Events
         public int OldValue { get; internal set; }
         public int NewValue { get; internal set; }
         public int Delta => NewValue - OldValue;
+        public ICursorPosition Position { get; internal set; }
     }
 
     public class WindowResizedEventArgs : EventArgs
@@ -132,6 +140,7 @@ namespace StardewModdingAPI.Events
         IGameLoopEvents GameLoop { get; }
         IInputEvents Input { get; }
         IContentEvents Content { get; }
+        IMultiplayerEvents Multiplayer { get; }
         IPlayerEvents Player { get; }
         IWorldEvents World { get; }
         ISpecializedEvents Specialized { get; }
@@ -146,6 +155,11 @@ namespace StardewModdingAPI.Events
         event EventHandler<RenderingActiveMenuEventArgs> RenderingActiveMenu;
         event EventHandler<RenderedActiveMenuEventArgs> RenderedActiveMenu;
         event EventHandler<WindowResizedEventArgs> WindowResized;
+        event EventHandler<RenderingWorldEventArgs> RenderingWorld;
+        event EventHandler<RenderedWorldEventArgs> RenderedWorld;
+        event EventHandler<RenderedEventArgs> Rendered;
+        event EventHandler<RenderingStepEventArgs> RenderingStep;
+        event EventHandler<RenderedStepEventArgs> RenderedStep;
     }
 
     public interface IGameLoopEvents
@@ -162,6 +176,8 @@ namespace StardewModdingAPI.Events
         event EventHandler<DayEndingEventArgs> DayEnding;
         event EventHandler<TimeChangedEventArgs> TimeChanged;
         event EventHandler<ReturnedToTitleEventArgs> ReturnedToTitle;
+        event EventHandler<SaveCreatingEventArgs> SaveCreating;
+        event EventHandler<SaveCreatedEventArgs> SaveCreated;
     }
 
     public interface IInputEvents
@@ -170,6 +186,7 @@ namespace StardewModdingAPI.Events
         event EventHandler<ButtonReleasedEventArgs> ButtonReleased;
         event EventHandler<ButtonsChangedEventArgs> ButtonsChanged;
         event EventHandler<MouseWheelScrolledEventArgs> MouseWheelScrolled;
+        event EventHandler<CursorMovedEventArgs> CursorMoved;
     }
 
     public interface IContentEvents
@@ -184,6 +201,7 @@ namespace StardewModdingAPI.Events
     {
         event EventHandler<UnvalidatedUpdateTickingEventArgs> UnvalidatedUpdateTicking;
         event EventHandler<UnvalidatedUpdateTickedEventArgs> UnvalidatedUpdateTicked;
+        event EventHandler<LoadStageChangedEventArgs> LoadStageChanged;
     }
 
     internal partial class ModEvents : IModEvents, IDisplayEvents, IGameLoopEvents, IInputEvents, IContentEvents, ISpecializedEvents
@@ -261,10 +279,10 @@ namespace StardewModdingAPI.Events
         internal void OnUnvalidatedUpdateTicking() => Raise(UnvalidatedUpdateTicking, new UnvalidatedUpdateTickingEventArgs());
         internal void OnUnvalidatedUpdateTicked() => Raise(UnvalidatedUpdateTicked, new UnvalidatedUpdateTickedEventArgs());
         internal void OnTimeChanged(int before, int after) => Raise(TimeChanged, new TimeChangedEventArgs { OldTime = before, NewTime = after });
-        internal void OnButtonPressed(SButton button) => Raise(ButtonPressed, new ButtonPressedEventArgs { Button = button });
-        internal void OnButtonReleased(SButton button) => Raise(ButtonReleased, new ButtonReleasedEventArgs { Button = button });
-        internal void OnButtonsChanged(SButton[] pressed, SButton[] held, SButton[] released) => Raise(ButtonsChanged, new ButtonsChangedEventArgs { Pressed = pressed, Held = held, Released = released });
-        internal void OnMouseWheelScrolled(int before, int after) => Raise(MouseWheelScrolled, new MouseWheelScrolledEventArgs { OldValue = before, NewValue = after });
+        internal void OnButtonPressed(SButton button) => Raise(ButtonPressed, new ButtonPressedEventArgs { Button = button, Cursor = InputState.Cursor });
+        internal void OnButtonReleased(SButton button) => Raise(ButtonReleased, new ButtonReleasedEventArgs { Button = button, Cursor = InputState.Cursor });
+        internal void OnButtonsChanged(SButton[] pressed, SButton[] held, SButton[] released) => Raise(ButtonsChanged, new ButtonsChangedEventArgs { Pressed = pressed, Held = held, Released = released, Cursor = InputState.Cursor });
+        internal void OnMouseWheelScrolled(int before, int after) => Raise(MouseWheelScrolled, new MouseWheelScrolledEventArgs { OldValue = before, NewValue = after, Position = InputState.Cursor });
         internal void OnWindowResized(Point before, Point after) => Raise(WindowResized, new WindowResizedEventArgs { OldSize = before, NewSize = after });
     }
 }
