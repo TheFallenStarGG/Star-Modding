@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using HarmonyLib;
 using StardewModdingAPI.Events;
+using StardewModdingAPI.Framework;
 using StardewModdingAPI.Framework.Logging;
 using StardewModdingAPI.Utilities;
 
@@ -73,13 +74,18 @@ namespace StardewModdingAPI
                 }
             }
 
+            foreach (var entry in found.Where(entry => entry.Manifest.ContentPackFor != null))
+            {
+                Registry.Add(new ModInfo(entry.Manifest, null, new ContentPack(entry.Folder, entry.Manifest)));
+            }
+
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             void Visit((string Folder, Manifest Manifest) entry)
             {
                 if (!visited.Add(entry.Manifest.UniqueID ?? entry.Folder)) return;
                 foreach (var dependency in entry.Manifest.Dependencies)
                 {
-                    foreach (var other in found.Where(other => string.Equals(other.Manifest.UniqueID, dependency.UniqueID, StringComparison.OrdinalIgnoreCase)))
+                    foreach (var other in found.Where(other => other.Manifest.ContentPackFor == null && string.Equals(other.Manifest.UniqueID, dependency.UniqueID, StringComparison.OrdinalIgnoreCase)))
                     {
                         Visit(other);
                     }
@@ -87,7 +93,15 @@ namespace StardewModdingAPI
                 TryLoad(entry.Folder, entry.Manifest);
             }
 
-            foreach (var entry in found) Visit(entry);
+            foreach (var entry in found.Where(entry => entry.Manifest.ContentPackFor == null)) Visit(entry);
+
+            foreach (var pack in Registry.Where(info => info.Pack != null))
+            {
+                var owner = Find(pack.Manifest.ContentPackFor.UniqueID);
+                Log.Write(pack.Manifest.Name + (owner == null
+                    ? " will do nothing: it needs " + pack.Manifest.ContentPackFor.UniqueID
+                    : " is available to " + owner.Manifest.Name));
+            }
         }
 
         private static Manifest ReadManifest(string folder)
@@ -117,7 +131,7 @@ namespace StardewModdingAPI
         {
             if (manifest.EntryDll == null)
             {
-                Log.Write(manifest.Name + " skipped: content packs are not supported yet");
+                Log.Write(manifest.Name + " skipped: its manifest has no EntryDll or ContentPackFor");
                 return;
             }
             foreach (var dependency in manifest.Dependencies.Where(dependency => dependency.IsRequired && Find(dependency.UniqueID) == null))
@@ -133,7 +147,7 @@ namespace StardewModdingAPI
             mod.Monitor = new Monitor(manifest.Name);
             mod.Helper = new Helper(folder, manifest.UniqueID, Path.Combine(mods, "..", "Data"));
             mod.Entry(mod.Helper);
-            Registry.Add(new ModInfo(manifest, mod));
+            Registry.Add(new ModInfo(manifest, mod, null));
             Log.Write(manifest.Name + " loaded");
         }
 
@@ -218,13 +232,15 @@ namespace StardewModdingAPI
     internal class ModInfo : IModInfo
     {
         internal Mod Mod { get; }
+        internal IContentPack Pack { get; }
         public IManifest Manifest { get; }
-        public bool IsContentPack => false;
+        public bool IsContentPack => Pack != null;
 
-        internal ModInfo(IManifest manifest, Mod mod)
+        internal ModInfo(IManifest manifest, Mod mod, IContentPack pack)
         {
             Manifest = manifest;
             Mod = mod;
+            Pack = pack;
         }
     }
 
@@ -305,69 +321,61 @@ namespace StardewModdingAPI
         }
     }
 
-    internal class Helper : IModHelper, IInputHelper, ITranslationHelper, IDataHelper, IModRegistry
+    internal class Helper : IModHelper, IInputHelper, IModRegistry
     {
-        private readonly string data;
-        private readonly Dictionary<string, Dictionary<string, string>> translations = new Dictionary<string, Dictionary<string, string>>();
-
         internal Helper(string folder, string id, string dataRoot)
         {
             ModID = id;
             DirectoryPath = folder;
-            data = Path.Combine(dataRoot, id);
+            Translation = new TranslationHelper(id, folder);
+            Data = new DataHelper(id, folder, Path.Combine(dataRoot, id));
+            Reflection = new ReflectionHelper(id);
+            ConsoleCommands = new CommandHelper(id);
+            ContentPacks = new ContentPackHelper(id);
         }
 
         public string ModID { get; }
         public string DirectoryPath { get; }
         public IModEvents Events => ModEvents.Shared;
         public IInputHelper Input => this;
-        public ITranslationHelper Translation => this;
-        public IDataHelper Data => this;
+        public ITranslationHelper Translation { get; }
+        public IDataHelper Data { get; }
         public IModRegistry ModRegistry => this;
-
-        private static T ReadFile<T>(string path) where T : class
-        {
-            return File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path), Json.Options) : null;
-        }
+        public IReflectionHelper Reflection { get; }
+        public ICommandHelper ConsoleCommands { get; }
+        public IContentPackHelper ContentPacks { get; }
 
         public TConfig ReadConfig<TConfig>() where TConfig : class, new()
         {
-            var path = Path.Combine(DirectoryPath, "config.json");
-            var config = ReadFile<TConfig>(path);
+            var config = Data.ReadJsonFile<TConfig>("config.json");
             if (config == null) WriteConfig(config = new TConfig());
             return config;
         }
 
         public void WriteConfig<TConfig>(TConfig config) where TConfig : class, new()
         {
-            File.WriteAllText(Path.Combine(DirectoryPath, "config.json"), JsonSerializer.Serialize(config, Json.Options));
-        }
-
-        public TModel ReadGlobalData<TModel>(string key) where TModel : class
-        {
-            return ReadFile<TModel>(Path.Combine(data, key + ".json"));
-        }
-
-        public void WriteGlobalData<TModel>(string key, TModel model) where TModel : class
-        {
-            Directory.CreateDirectory(data);
-            File.WriteAllText(Path.Combine(data, key + ".json"), JsonSerializer.Serialize(model, Json.Options));
+            Data.WriteJsonFile("config.json", config);
         }
 
         public IEnumerable<IModInfo> GetAll() => Loader.Registry.ToArray();
-        IModInfo IModRegistry.Get(string uniqueID) => Loader.Find(uniqueID);
+        public IModInfo Get(string uniqueID) => Loader.Find(uniqueID);
         public bool IsLoaded(string uniqueID) => Loader.Find(uniqueID) != null;
 
         public object GetApi(string uniqueID)
         {
-            var target = Loader.Find(uniqueID);
+            var target = Loader.Find(uniqueID)?.Mod;
             if (target == null) return null;
-            return target.Mod.GetApi(Loader.Find(ModID)) ?? target.Mod.GetApi();
+            return target.GetApi(Loader.Find(ModID)) ?? target.GetApi();
         }
 
         public TInterface GetApi<TInterface>(string uniqueID) where TInterface : class
         {
-            return GetApi(uniqueID) as TInterface;
+            var api = GetApi(uniqueID);
+            if (api == null || api is TInterface) return (TInterface)api;
+            if (!typeof(TInterface).IsInterface) return null;
+            var proxy = DispatchProxy.Create<TInterface, ApiProxy>();
+            ((ApiProxy)(object)proxy).Target = api;
+            return proxy;
         }
 
         public bool IsDown(SButton button) => InputState.IsDown(button);
@@ -379,30 +387,6 @@ namespace StardewModdingAPI
 
         public void SuppressActiveKeybinds(KeybindList keybindList)
         {
-        }
-
-        Translation ITranslationHelper.Get(string key)
-        {
-            var type = Game.Assembly.GetType("StardewValley.LocalizedContentManager");
-            var property = type == null ? null : AccessTools.Property(type, "CurrentLanguageCode");
-            var language = property?.GetValue(null)?.ToString() ?? "en";
-            if (Words(language).TryGetValue(key, out var text) || Words("default").TryGetValue(key, out text))
-            {
-                return new Translation(text);
-            }
-            return new Translation("(no translation:" + key + ")");
-        }
-
-        private Dictionary<string, string> Words(string language)
-        {
-            if (!translations.TryGetValue(language, out var words))
-            {
-                var found = ReadFile<Dictionary<string, string>>(Path.Combine(DirectoryPath, "i18n", language + ".json"));
-                words = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var pair in found ?? new Dictionary<string, string>()) words[pair.Key] = pair.Value;
-                translations[language] = words;
-            }
-            return words;
         }
     }
 }
