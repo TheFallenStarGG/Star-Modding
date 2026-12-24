@@ -59,6 +59,7 @@ namespace StardewModdingAPI
 
         internal static void LoadMods()
         {
+            Probe.Run();
             Log.Write("Loading mods");
             if (!Directory.Exists(mods)) return;
             var found = new List<(string Folder, Manifest Manifest)>();
@@ -332,6 +333,8 @@ namespace StardewModdingAPI
             Reflection = new ReflectionHelper(id);
             ConsoleCommands = new CommandHelper(id);
             ContentPacks = new ContentPackHelper(id);
+            GameContent = new GameContentHelper(id);
+            ModContent = new ModContentHelper(id, folder);
         }
 
         public string ModID { get; }
@@ -344,6 +347,8 @@ namespace StardewModdingAPI
         public IReflectionHelper Reflection { get; }
         public ICommandHelper ConsoleCommands { get; }
         public IContentPackHelper ContentPacks { get; }
+        public IGameContentHelper GameContent { get; }
+        public IModContentHelper ModContent { get; }
 
         public TConfig ReadConfig<TConfig>() where TConfig : class, new()
         {
