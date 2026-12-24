@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using StardewValley;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using StardewModdingAPI.Events;
@@ -215,6 +216,38 @@ namespace StardewModdingAPI
         public static SButton ToSButton(this Keys key) => (SButton)(int)key;
         public static SButton ToSButton(this Buttons button) => (SButton)(ControllerOffset + (int)button);
 
+        public static SButton ToSButton(this InputButton input)
+        {
+            if ((bool)Game.Member(input, "mouseLeft")) return SButton.MouseLeft;
+            if ((bool)Game.Member(input, "mouseRight")) return SButton.MouseRight;
+            return ((Keys)Game.Member(input, "key")).ToSButton();
+        }
+
+        public static bool TryGetStardewInput(this SButton input, out InputButton button)
+        {
+            if (input.TryGetKeyboard(out var key))
+            {
+                button = new InputButton(key);
+                return true;
+            }
+            if (input == SButton.MouseLeft || input == SButton.MouseRight)
+            {
+                button = new InputButton(input == SButton.MouseLeft);
+                return true;
+            }
+            button = default;
+            return false;
+        }
+
+        private static bool IsBound(SButton input, string option)
+        {
+            var bound = (InputButton[])Game.Member(Game.Read("options"), option);
+            return bound.Any(button => button.ToSButton() == input);
+        }
+
+        public static bool IsActionButton(this SButton input) => IsBound(input, "actionButton");
+        public static bool IsUseToolButton(this SButton input) => IsBound(input, "useToolButton");
+
         public static bool TryGetKeyboard(this SButton input, out Keys key)
         {
             key = (Keys)(int)input;
@@ -237,6 +270,55 @@ namespace StardewModdingAPI
         private static HashSet<SButton> down = new HashSet<SButton>();
         private static HashSet<SButton> before = new HashSet<SButton>();
         private static int? wheel;
+        private static int previousWheel;
+        private static bool freezeWheel;
+        private static HashSet<SButton> pressing = new HashSet<SButton>();
+        private static HashSet<SButton> forced = new HashSet<SButton>();
+        private static readonly HashSet<SButton> suppressed = new HashSet<SButton>();
+
+        internal static CursorPosition Cursor { get; private set; }
+
+        internal static bool IsSuppressed(SButton button) => suppressed.Contains(button);
+        internal static void Suppress(SButton button) => suppressed.Add(button);
+        internal static void Press(SButton button) => pressing.Add(button);
+        internal static void SuppressScrollWheel() => freezeWheel = true;
+
+        /// <summary>Change the input which the game is about to read.</summary>
+        internal static void Override(ref KeyboardState keyboard, ref MouseState mouse, ref GamePadState pad)
+        {
+            if (suppressed.Count == 0 && forced.Count == 0 && !freezeWheel) return;
+
+            var keys = new HashSet<Keys>(keyboard.GetPressedKeys());
+            foreach (var button in forced)
+            {
+                if (button.TryGetKeyboard(out var key)) keys.Add(key);
+            }
+            keys.RemoveWhere(key => suppressed.Contains(key.ToSButton()));
+            keyboard = new KeyboardState(keys.ToArray());
+
+            ButtonState Held(SButton button, ButtonState real)
+            {
+                if (suppressed.Contains(button)) return ButtonState.Released;
+                return forced.Contains(button) ? ButtonState.Pressed : real;
+            }
+            mouse = new MouseState(mouse.X, mouse.Y, freezeWheel ? previousWheel : mouse.ScrollWheelValue,
+                Held(SButton.MouseLeft, mouse.LeftButton), Held(SButton.MouseMiddle, mouse.MiddleButton),
+                Held(SButton.MouseRight, mouse.RightButton), Held(SButton.MouseX1, mouse.XButton1),
+                Held(SButton.MouseX2, mouse.XButton2));
+
+            var flags = default(Buttons);
+            foreach (Buttons button in Enum.GetValues(typeof(Buttons)))
+            {
+                var mapped = button.ToSButton();
+                if (!suppressed.Contains(mapped) && (pad.IsButtonDown(button) || forced.Contains(mapped))) flags |= button;
+            }
+            ButtonState Arrow(Buttons button) => (flags & button) != 0 ? ButtonState.Pressed : ButtonState.Released;
+            var triggers = new GamePadTriggers(
+                suppressed.Contains(SButton.LeftTrigger) ? 0 : pad.Triggers.Left,
+                suppressed.Contains(SButton.RightTrigger) ? 0 : pad.Triggers.Right);
+            pad = new GamePadState(pad.ThumbSticks, triggers, new GamePadButtons(flags),
+                new GamePadDPad(Arrow(Buttons.DPadUp), Arrow(Buttons.DPadDown), Arrow(Buttons.DPadLeft), Arrow(Buttons.DPadRight)));
+        }
 
         internal static bool IsDown(SButton button) => down.Contains(button);
 
@@ -262,6 +344,23 @@ namespace StardewModdingAPI
                 if (pad.IsButtonDown(button)) down.Add(button.ToSButton());
             }
 
+            forced = pressing;
+            pressing = new HashSet<SButton>();
+            down.UnionWith(forced);
+            suppressed.RemoveWhere(button => !down.Contains(button) && !before.Contains(button));
+            freezeWheel = false;
+
+            var oldCursor = Cursor;
+            try
+            {
+                Cursor = CursorPosition.Read(mouse);
+                if (oldCursor != null && oldCursor.ScreenPixels != Cursor.ScreenPixels) ModEvents.Shared.OnCursorMoved(oldCursor, Cursor);
+            }
+            catch (Exception e)
+            {
+                Log.Once("Could not read the cursor position: " + e);
+            }
+
             var pressed = down.Where(button => !before.Contains(button)).ToArray();
             var released = before.Where(button => !down.Contains(button)).ToArray();
             foreach (var button in pressed) ModEvents.Shared.OnButtonPressed(button);
@@ -272,6 +371,7 @@ namespace StardewModdingAPI
             }
 
             var value = mouse.ScrollWheelValue;
+            previousWheel = wheel ?? value;
             if (wheel.HasValue && wheel.Value != value) ModEvents.Shared.OnMouseWheelScrolled(wheel.Value, value);
             wheel = value;
         }
