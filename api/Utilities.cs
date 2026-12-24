@@ -38,6 +38,16 @@ namespace StardewModdingAPI.Utilities
             return values.ToArray();
         }
 
+        public T GetValueForScreen(int screenId)
+        {
+            return values.TryGetValue(screenId, out var value) ? value : values[screenId] = create();
+        }
+
+        public bool IsActiveForScreen()
+        {
+            return values.ContainsKey(Context.ScreenId);
+        }
+
         public void SetValueForScreen(int screenId, T value)
         {
             values[screenId] = value;
