@@ -105,7 +105,9 @@ namespace StardewModdingAPI
 
         public string ModID { get; }
 
-        public string Locale
+        public string Locale => GameLocale;
+
+        internal static string GameLocale
         {
             get
             {
