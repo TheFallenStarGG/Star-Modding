@@ -69,6 +69,9 @@ namespace StardewModdingAPI
         ITranslationHelper Translation { get; }
         IDataHelper Data { get; }
         IModRegistry ModRegistry { get; }
+        IReflectionHelper Reflection { get; }
+        ICommandHelper ConsoleCommands { get; }
+        IContentPackHelper ContentPacks { get; }
         TConfig ReadConfig<TConfig>() where TConfig : class, new();
         void WriteConfig<TConfig>(TConfig config) where TConfig : class, new();
     }
@@ -84,37 +87,6 @@ namespace StardewModdingAPI
         SButtonState GetState(SButton button);
         void Suppress(SButton button);
         void SuppressActiveKeybinds(Utilities.KeybindList keybindList);
-    }
-
-    public interface ITranslationHelper
-    {
-        Translation Get(string key);
-    }
-
-    public class Translation
-    {
-        private readonly string text;
-
-        internal Translation(string text)
-        {
-            this.text = text;
-        }
-
-        public override string ToString()
-        {
-            return text;
-        }
-
-        public static implicit operator string(Translation translation)
-        {
-            return translation?.ToString();
-        }
-    }
-
-    public interface IDataHelper
-    {
-        TModel ReadGlobalData<TModel>(string key) where TModel : class;
-        void WriteGlobalData<TModel>(string key, TModel data) where TModel : class;
     }
 
     public interface IModInfo
@@ -136,21 +108,6 @@ namespace StardewModdingAPI
     {
         string Name { get; }
         bool IsEquivalentTo(string assetName, bool useBaseName = false);
-    }
-
-    public static class Context
-    {
-        public static bool IsWorldReady => Game.Get<bool>("hasLoadedGame");
-
-        public static bool IsPlayerFree => IsWorldReady && Game.Menu == null
-            && !Game.Get<bool>("dialogueUp") && !Game.Get<bool>("eventUp");
-
-        public static int ScreenId => 0;
-
-        public static bool HasScreenId(int id)
-        {
-            return id == 0;
-        }
     }
 }
 
