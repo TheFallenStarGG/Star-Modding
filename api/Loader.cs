@@ -338,6 +338,7 @@ namespace StardewModdingAPI
             ContentPacks = new ContentPackHelper(id);
             GameContent = new GameContentHelper(id);
             ModContent = new ModContentHelper(id, folder);
+            Multiplayer = new MultiplayerHelper(id);
         }
 
         public string ModID { get; }
@@ -352,6 +353,7 @@ namespace StardewModdingAPI
         public IContentPackHelper ContentPacks { get; }
         public IGameContentHelper GameContent { get; }
         public IModContentHelper ModContent { get; }
+        public IMultiplayerHelper Multiplayer { get; }
 
         public TConfig ReadConfig<TConfig>() where TConfig : class, new()
         {
@@ -389,12 +391,33 @@ namespace StardewModdingAPI
         public bool IsDown(SButton button) => InputState.IsDown(button);
         public SButtonState GetState(SButton button) => InputState.State(button);
 
-        public void Suppress(SButton button)
-        {
-        }
+        public void Suppress(SButton button) => InputState.Suppress(button);
 
         public void SuppressActiveKeybinds(KeybindList keybindList)
         {
+            foreach (var keybind in keybindList.Keybinds)
+            {
+                var state = keybind.GetState();
+                if (state != SButtonState.Pressed && state != SButtonState.Held) continue;
+                foreach (var button in keybind.Buttons) InputState.Suppress(button);
+            }
+        }
+
+        public bool IsSuppressed(SButton button) => InputState.IsSuppressed(button);
+        public void Press(SButton button) => InputState.Press(button);
+        public void SuppressScrollWheel() => InputState.SuppressScrollWheel();
+        public ICursorPosition GetCursorPosition() => InputState.Cursor;
+
+        public IModInfo GetFromNamespacedId(string id, bool allowSubkey = false)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return null;
+            var exact = Loader.Find(id);
+            if (exact != null || !allowSubkey) return exact;
+            return Loader.Registry
+                .Where(info => id.StartsWith(info.Manifest.UniqueID + "/", StringComparison.OrdinalIgnoreCase)
+                    || id.StartsWith(info.Manifest.UniqueID + "_", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(info => info.Manifest.UniqueID.Length)
+                .FirstOrDefault();
         }
     }
 }
