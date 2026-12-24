@@ -5,7 +5,6 @@ using System.Reflection;
 using HarmonyLib;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
-using Microsoft.Xna.Framework.Input;
 using StardewModdingAPI.Events;
 
 namespace StardewModdingAPI
@@ -42,35 +41,6 @@ namespace StardewModdingAPI
         internal static SpriteBatch SpriteBatch => Get<SpriteBatch>("spriteBatch");
     }
 
-    internal static class InputState
-    {
-        private static HashSet<SButton> down = new HashSet<SButton>();
-        private static HashSet<SButton> before = new HashSet<SButton>();
-
-        internal static bool IsDown(SButton button) => down.Contains(button);
-
-        internal static SButtonState State(SButton button)
-        {
-            if (down.Contains(button)) return before.Contains(button) ? SButtonState.Held : SButtonState.Pressed;
-            return before.Contains(button) ? SButtonState.Released : SButtonState.None;
-        }
-
-        internal static void Update()
-        {
-            before = down;
-            down = new HashSet<SButton>(Keyboard.GetState().GetPressedKeys().Select(key => (SButton)(int)key));
-            var mouse = Mouse.GetState();
-            if (mouse.LeftButton == ButtonState.Pressed) down.Add(SButton.MouseLeft);
-            if (mouse.RightButton == ButtonState.Pressed) down.Add(SButton.MouseRight);
-            if (mouse.MiddleButton == ButtonState.Pressed) down.Add(SButton.MouseMiddle);
-            foreach (var button in down.Where(button => !before.Contains(button)).ToArray())
-            {
-                ModEvents.Shared.OnButtonPressed(button);
-            }
-            if (!down.SetEquals(before)) ModEvents.Shared.OnButtonsChanged();
-        }
-    }
-
     internal static class Hooks
     {
         private static bool launched;
@@ -78,12 +48,14 @@ namespace StardewModdingAPI
         private static bool world;
         private static int day;
         private static int depth;
+        private static int time;
+        private static Point size;
 
         internal static void Install(Harmony harmony)
         {
             var main = Game.Assembly.GetType("StardewValley.Game1", true);
             harmony.Patch(AccessTools.DeclaredMethod(main, "Update", new[] { typeof(GameTime) }),
-                postfix: Hook(nameof(AfterUpdate)));
+                prefix: Hook(nameof(BeforeUpdate)), postfix: Hook(nameof(AfterUpdate)));
         }
 
         private static HarmonyMethod Hook(string name) => new HarmonyMethod(AccessTools.Method(typeof(Hooks), name));
@@ -107,6 +79,59 @@ namespace StardewModdingAPI
             }
         }
 
+        private static void InstallSaving(Harmony harmony)
+        {
+            var save = Game.Assembly.GetType("StardewValley.SaveGame");
+            var methods = save == null ? new List<MethodInfo>() : AccessTools.GetDeclaredMethods(save)
+                .Where(method => method.Name == "Save" && method.ReturnType == typeof(IEnumerator<int>)).ToList();
+            if (methods.Count == 0) Log.Write("Could not hook saving: SaveGame.Save not found");
+            foreach (var method in methods)
+            {
+                Try(() => harmony.Patch(method, postfix: Hook(nameof(AfterSave))), "SaveGame.Save");
+            }
+        }
+
+        private static void AfterSave(ref IEnumerator<int> __result)
+        {
+            __result = Saving(__result);
+        }
+
+        private static IEnumerator<int> Saving(IEnumerator<int> save)
+        {
+            if (Context.IsWorldReady) ModEvents.Shared.OnDayEnding();
+            ModEvents.Shared.OnSaving();
+            while (save.MoveNext()) yield return save.Current;
+            ModEvents.Shared.OnSaved();
+        }
+
+        private static void BeforeUpdate()
+        {
+            if (!launched) return;
+            try
+            {
+                ModEvents.Shared.OnUnvalidatedUpdateTicking();
+                ModEvents.Shared.OnUpdateTicking();
+                if (Clock.Ticks % 60 == 0) ModEvents.Shared.OnOneSecondUpdateTicking();
+            }
+            catch (Exception e)
+            {
+                Log.Once("Update prefix failed: " + e);
+            }
+        }
+
+        private static void CheckSize()
+        {
+            var viewport = Game.Read("viewport");
+            var type = viewport.GetType();
+            int Side(string name) => (int)(AccessTools.Property(type, name)?.GetValue(viewport)
+                ?? AccessTools.Field(type, name).GetValue(viewport));
+            var current = new Point(Side("Width"), Side("Height"));
+            if (current == size) return;
+            var old = size;
+            size = current;
+            if (old != Point.Zero) ModEvents.Shared.OnWindowResized(old, current);
+        }
+
         private static void Try(Action action, string what)
         {
             try
@@ -127,6 +152,7 @@ namespace StardewModdingAPI
                 {
                     launched = true;
                     InstallDrawing(new Harmony("StarModding.Drawing"));
+                    InstallSaving(new Harmony("StarModding.Saving"));
                     Loader.LoadMods();
                     ModEvents.Shared.OnGameLaunched();
                 }
@@ -142,6 +168,7 @@ namespace StardewModdingAPI
                 {
                     world = ready;
                     day = 0;
+                    time = 0;
                     if (ready) ModEvents.Shared.OnSaveLoaded();
                     else ModEvents.Shared.OnReturnedToTitle();
                 }
@@ -153,8 +180,19 @@ namespace StardewModdingAPI
                         day = today;
                         ModEvents.Shared.OnDayStarted();
                     }
+                    var now = Game.Get<int>("timeOfDay");
+                    if (now != time)
+                    {
+                        var old = time;
+                        time = now;
+                        if (old != 0) ModEvents.Shared.OnTimeChanged(old, now);
+                    }
                 }
+                ModEvents.Shared.OnUnvalidatedUpdateTicked();
                 ModEvents.Shared.OnUpdateTicked();
+                if (Clock.Ticks % 60 == 0) ModEvents.Shared.OnOneSecondUpdateTicked();
+                Clock.Ticks++;
+                CheckSize();
             }
             catch (Exception e)
             {
