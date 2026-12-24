@@ -79,6 +79,7 @@ namespace StardewModdingAPI
             var main = Game.Assembly.GetType("StardewValley.Game1", true);
             harmony.Patch(AccessTools.DeclaredMethod(main, "Update", new[] { typeof(GameTime) }),
                 prefix: Hook(nameof(BeforeUpdate)), postfix: Hook(nameof(AfterUpdate)));
+            Try(() => ContentPipeline.Install(harmony), "content loading");
         }
 
         private static HarmonyMethod Hook(string name) => new HarmonyMethod(AccessTools.Method(typeof(Hooks), name));
@@ -155,6 +156,18 @@ namespace StardewModdingAPI
             }
         }
 
+        private static void CheckLocale()
+        {
+            try
+            {
+                ContentPipeline.CheckLocale();
+            }
+            catch (Exception e)
+            {
+                Log.Once("Language check failed: " + e);
+            }
+        }
+
         private static void CheckSize()
         {
             var viewport = Game.Read("viewport");
@@ -189,9 +202,13 @@ namespace StardewModdingAPI
                     Launched = true;
                     InstallDrawing(new Harmony("StarModding.Drawing"));
                     InstallSaving(new Harmony("StarModding.Saving"));
+                    Try(ContentPipeline.Adopt, "existing content managers");
                     Loader.LoadMods();
+                    ContentPipeline.Active = true;
                     ModEvents.Shared.OnGameLaunched();
+                    Try(ContentPipeline.ApplyToLoaded, "already loaded assets");
                 }
+                CheckLocale();
                 InputState.Update();
                 var current = Game.Menu;
                 if (!ReferenceEquals(current, menu))
