@@ -74,6 +74,7 @@ namespace StardewModdingAPI
         IContentPackHelper ContentPacks { get; }
         IGameContentHelper GameContent { get; }
         IModContentHelper ModContent { get; }
+        IMultiplayerHelper Multiplayer { get; }
         TConfig ReadConfig<TConfig>() where TConfig : class, new();
         void WriteConfig<TConfig>(TConfig config) where TConfig : class, new();
     }
@@ -89,6 +90,10 @@ namespace StardewModdingAPI
         SButtonState GetState(SButton button);
         void Suppress(SButton button);
         void SuppressActiveKeybinds(Utilities.KeybindList keybindList);
+        bool IsSuppressed(SButton button);
+        void Press(SButton button);
+        void SuppressScrollWheel();
+        ICursorPosition GetCursorPosition();
     }
 
     public interface IModInfo
@@ -102,6 +107,7 @@ namespace StardewModdingAPI
         IEnumerable<IModInfo> GetAll();
         IModInfo Get(string uniqueID);
         bool IsLoaded(string uniqueID);
+        IModInfo GetFromNamespacedId(string id, bool allowSubkey = false);
         object GetApi(string uniqueID);
         TInterface GetApi<TInterface>(string uniqueID) where TInterface : class;
     }
