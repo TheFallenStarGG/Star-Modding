@@ -10,6 +10,7 @@ namespace StardewModdingAPI
         string DirectoryPath { get; }
         IManifest Manifest { get; }
         ITranslationHelper Translation { get; }
+        IModContentHelper ModContent { get; }
         bool HasFile(string path);
         TModel ReadJsonFile<TModel>(string path) where TModel : class;
         void WriteJsonFile<TModel>(string path, TModel data) where TModel : class;
@@ -34,11 +35,13 @@ namespace StardewModdingAPI
             DirectoryPath = folder;
             Manifest = manifest;
             Translation = new TranslationHelper(manifest.UniqueID, folder);
+            ModContent = new ModContentHelper(manifest.UniqueID, folder);
         }
 
         public string DirectoryPath { get; }
         public IManifest Manifest { get; }
         public ITranslationHelper Translation { get; }
+        public IModContentHelper ModContent { get; }
 
         public bool HasFile(string path) => File.Exists(JsonFiles.Resolve(DirectoryPath, path));
 
