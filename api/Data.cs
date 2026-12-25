@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text.Json;
 using StardewModdingAPI.Utilities;
 
 namespace StardewModdingAPI
@@ -42,7 +41,7 @@ namespace StardewModdingAPI
 
         internal static T Read<T>(string path) where T : class
         {
-            return File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path), Json.Options) : null;
+            return File.Exists(path) ? ModJson.Read<T>(File.ReadAllText(path)) : null;
         }
 
         internal static void Write<T>(string path, T data) where T : class
@@ -53,7 +52,7 @@ namespace StardewModdingAPI
                 return;
             }
             Directory.CreateDirectory(Path.GetDirectoryName(path));
-            File.WriteAllText(path, JsonSerializer.Serialize(data, Json.Options));
+            File.WriteAllText(path, ModJson.Write(data));
         }
     }
 
@@ -102,7 +101,7 @@ namespace StardewModdingAPI
         public TModel ReadSaveData<TModel>(string key) where TModel : class
         {
             return SaveData().TryGetValue(SaveKey(key), out var text)
-                ? JsonSerializer.Deserialize<TModel>(text, Json.Options)
+                ? ModJson.Read<TModel>(text)
                 : null;
         }
 
@@ -110,7 +109,7 @@ namespace StardewModdingAPI
         {
             var all = SaveData();
             if (data == null) all.Remove(SaveKey(key));
-            else all[SaveKey(key)] = JsonSerializer.Serialize(data, Json.Options);
+            else all[SaveKey(key)] = ModJson.Write(data);
         }
     }
 }
