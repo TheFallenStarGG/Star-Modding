@@ -46,7 +46,6 @@ namespace StardewModdingAPI.Framework.ModLoading
             ["StardewValley.Menus.ShopMenu/ShopTabClickableTextureComponent"] = "StardewValley.Menus.ClickableTextureComponent"
         };
 
-        // PC methods where matching types alone would pass the wrong values: how many leading arguments to keep
         private static readonly Dictionary<string, int> trimmed = new Dictionary<string, int>
         {
             ["StardewValley.Menus.MenuWithInventory::.ctor/8"] = 3
@@ -73,7 +72,6 @@ namespace StardewModdingAPI.Framework.ModLoading
         internal static void Start(string folder)
         {
             host = folder;
-            // the game's own assemblies are loaded from memory, so Cecil needs the unpacked copies
             var gamePath = Path.Combine(folder, "game-path.txt");
             if (File.Exists(gamePath)) game = File.ReadAllText(gamePath);
             var module = ModuleDefinition.ReadModule(Path.Combine(folder, "StardewModdingAPI.dll"), new ReaderParameters { InMemory = true });
@@ -111,6 +109,10 @@ namespace StardewModdingAPI.Framework.ModLoading
 
             using var input = new MemoryStream(data);
             using var module = ModuleDefinition.ReadModule(input, new ReaderParameters { AssemblyResolver = resolver });
+            if (module.AssemblyReferences.Any(reference => reference.Name == "StardewValley" || reference.Name == "Mono.Android"))
+            {
+                PcCodeView.AndroidBuilt.Add(module.Assembly.Name.Name);
+            }
             foreach (var reference in module.AssemblyReferences.Where(reference => reference.Name == "Stardew Valley"))
             {
                 reference.Name = "StardewValley";
@@ -152,7 +154,6 @@ namespace StardewModdingAPI.Framework.ModLoading
             return output.ToArray();
         }
 
-        // Some game assemblies can't be found on disk, but saving a rewritten mod still needs their enum types
         private sealed class LoadedResolver : DefaultAssemblyResolver
         {
             private readonly Dictionary<string, AssemblyDefinition> stubs = new Dictionary<string, AssemblyDefinition>();
@@ -206,7 +207,11 @@ namespace StardewModdingAPI.Framework.ModLoading
                 {
                     types = error.Types.Where(type => type != null).ToArray();
                 }
-                foreach (var type in types.Where(type => type.IsEnum)) Add(type);
+                foreach (var type in types.Where(type => type.IsValueType))
+                {
+                    var made = Add(type);
+                    if (made.BaseType == null) made.BaseType = new TypeReference("System", "ValueType", module, module.TypeSystem.CoreLibrary);
+                }
                 return assembly;
             }
 
@@ -257,7 +262,6 @@ namespace StardewModdingAPI.Framework.ModLoading
                 }
                 if (reference.Namespace == "Force.DeepCloner")
                 {
-                    // built into the PC game, shipped separately with the loader
                     var cloner = module.AssemblyReferences.FirstOrDefault(found => found.Name == "DeepCloner");
                     if (cloner == null) module.AssemblyReferences.Add(cloner = new AssemblyNameReference("DeepCloner", new Version(0, 10, 0, 0)));
                     reference.Scope = cloner;
@@ -491,8 +495,6 @@ namespace StardewModdingAPI.Framework.ModLoading
             return true;
         }
 
-        // A PC override whose signature differs on Android is never called by the game.
-        // Add an override with the Android signature that forwards to it.
         private static void AddBridges(ModuleDefinition module, string label)
         {
             var count = 0;
@@ -638,13 +640,10 @@ namespace StardewModdingAPI.Framework.ModLoading
             }
         }
 
-        // Nothing on Android matches. Swap the access for one that does nothing and gives an empty value,
-        // so the rest of the mod's method still runs instead of failing to compile.
         private static void Disable(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, MethodReference call)
         {
             var code = instruction.OpCode.Code;
             if (code != Code.Call && code != Code.Callvirt && code != Code.Newobj) return;
-            // a base constructor call has to stay
             if (call.Name == ".ctor" && code != Code.Newobj) return;
             var result = code == Code.Newobj ? call.DeclaringType : call.ReturnType;
             if (result.ContainsGenericParameter) return;
@@ -707,7 +706,6 @@ namespace StardewModdingAPI.Framework.ModLoading
             }
         }
 
-        // Android returns List<T> where PC mods expect IList<T>
         private static bool Widen(ModuleDefinition module, Instruction instruction, MethodReference call)
         {
             const string wider = "System.Collections.Generic.IList`1<";
@@ -808,7 +806,6 @@ namespace StardewModdingAPI.Framework.ModLoading
             var code = instruction.OpCode.Code;
             if (existing != null)
             {
-                // a field that is a constant on Android has no storage to load from
                 if (existing.IsLiteral) return code == Code.Ldsfld && UseConstant(instruction, existing) ? 1 : 0;
                 var expected = Sig(field.FieldType);
                 var actual = Sig(existing.FieldType);
@@ -827,7 +824,6 @@ namespace StardewModdingAPI.Framework.ModLoading
                     {
                         var load = code == Code.Ldfld || code == Code.Ldsfld;
                         var store = code == Code.Stfld || code == Code.Stsfld;
-                        // reading a narrower type than Android declares: check the object when it's read
                         if (load && existing.FieldType.IsAssignableFrom(asked))
                         {
                             instruction.Operand = module.ImportReference(existing);
