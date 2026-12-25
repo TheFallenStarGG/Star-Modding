@@ -55,17 +55,17 @@ final class ModHost {
         return new File(context.getCodeCacheDir(), "exceptions.txt");
     }
 
-    private static int loadMissing(Context context, String game) throws IOException {
+    private static int loadMissing(Context context, String game, String source) throws IOException {
         File shipped = new File(new File(context.getFilesDir(), "game"), game);
         File folder = new File(context.getCodeCacheDir(), "extra");
         folder.mkdirs();
-        String[] names = context.getAssets().list("runtime");
+        String[] names = context.getAssets().list(source);
         if (names == null) return 0;
         int loaded = 0;
         for (String name : names) {
             if (new File(shipped, name).isFile()) continue;
             File target = new File(folder, name);
-            try (InputStream in = context.getAssets().open("runtime/" + name)) {
+            try (InputStream in = context.getAssets().open(source + "/" + name)) {
                 Files.copy(in, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
             }
             run(target.getAbsolutePath());
@@ -79,6 +79,7 @@ final class ModHost {
         try {
             File harmony = extract(context, "0Harmony.dll");
             File toolkit = extract(context, "SMAPI.Toolkit.CoreInterfaces.dll");
+            File smapiToolkit = extract(context, "SMAPI.Toolkit.dll");
             File api = extract(context, "StardewModdingAPI.dll");
             Files.write(new File(context.getCodeCacheDir(), "mods-path.txt").toPath(),
                     new File(context.getExternalFilesDir(null), "Mods").getPath().getBytes(StandardCharsets.UTF_8));
@@ -86,9 +87,11 @@ final class ModHost {
             System.loadLibrary("starhost");
             String library = context.getApplicationInfo().nativeLibraryDir + "/libstarhost.so";
             useAndroidLibc(harmony, library);
-            int extra = loadMissing(context, game);
+            int extra = loadMissing(context, game, "runtime");
+            extra += loadMissing(context, game, "libs");
             run(harmony.getAbsolutePath());
             run(toolkit.getAbsolutePath());
+            run(smapiToolkit.getAbsolutePath());
             run(api.getAbsolutePath());
             status = "Extra .NET files loaded: " + extra + "\n" + run(host.getAbsolutePath())
                     + "\n" + RuntimePatcher.report(context);
