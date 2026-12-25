@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
@@ -11,6 +12,7 @@ namespace StarModding
     {
         private static string log;
         private static int logged;
+        private static readonly HashSet<string> seen = new HashSet<string>();
 
         [ThreadStatic]
         private static bool busy;
@@ -39,7 +41,7 @@ namespace StarModding
 
         private static void Record(object sender, FirstChanceExceptionEventArgs args)
         {
-            if (busy || logged >= 20)
+            if (busy || logged >= 1000)
             {
                 return;
             }
@@ -48,7 +50,15 @@ namespace StarModding
             {
                 logged++;
                 var text = args.Exception.ToString();
-                File.AppendAllText(log, text.Substring(0, Math.Min(text.Length, 700)) + "\n\n");
+                text = text.Substring(0, Math.Min(text.Length, 1500));
+                lock (seen)
+                {
+                    // repeats must not use up the room needed for the error that matters
+                    if (seen.Count < 50 && seen.Add(text))
+                    {
+                        File.AppendAllText(log, text + "\n\n");
+                    }
+                }
             }
             catch (Exception)
             {
