@@ -446,7 +446,7 @@ namespace StardewModdingAPI
             var extension = Path.GetExtension(path).ToLowerInvariant();
             if (extension == ".json")
             {
-                return JsonSerializer.Deserialize<TData>(File.ReadAllText(path), Json.Options);
+                return ModJson.Read<TData>(File.ReadAllText(path));
             }
             if ((shared || extension == ".xnb") && cache.TryGetValue((path, typeof(TData)), out var found) && !(found is Texture2D old && old.IsDisposed))
             {
