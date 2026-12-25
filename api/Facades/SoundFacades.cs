@@ -7,6 +7,18 @@ namespace StardewModdingAPI.Framework.ModLoading.Rewriters.StardewValley_1_6
     {
         private SoundBankFacade() { }
 
+        public void AddCue(object definition)
+        {
+            try
+            {
+                Reach.Call(Reach.Get<object>(this, "soundBank"), "AddCue", definition);
+            }
+            catch (Exception e)
+            {
+                Log.Once("Could not add a custom sound: " + e.Message);
+            }
+        }
+
         public bool Exists(string name)
         {
             try
