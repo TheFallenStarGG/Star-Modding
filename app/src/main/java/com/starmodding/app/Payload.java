@@ -11,7 +11,6 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -101,7 +100,7 @@ final class Payload {
         return false;
     }
 
-    static void apply(Context context, JSONObject manifest, String base, Progress progress)
+    static void apply(Context context, JSONObject manifest, Archive archive, Progress progress)
             throws IOException, JSONException {
         JSONObject old = current(context);
         JSONObject files = manifest.getJSONObject("files");
@@ -134,12 +133,7 @@ final class Payload {
             File shared = new File(new File(root(context), "downloads"), wanted);
             if (!shared.isFile() || !hash(shared).equals(wanted)) {
                 shared.getParentFile().mkdirs();
-                HttpURLConnection connection = Updater.open(base + wanted);
-                try (InputStream in = connection.getInputStream()) {
-                    Files.copy(in, shared.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                } finally {
-                    connection.disconnect();
-                }
+                Files.write(shared.toPath(), archive.read(wanted));
                 if (!hash(shared).equals(wanted)) throw new IOException(path + " was damaged while downloading");
             }
             Files.copy(shared.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
