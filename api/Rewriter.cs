@@ -17,6 +17,8 @@ namespace StardewModdingAPI.Framework.ModLoading
         private static readonly Dictionary<string, List<TypeDefinition>> facades = new Dictionary<string, List<TypeDefinition>>();
         private static readonly Dictionary<string, TypeDefinition> nested = new Dictionary<string, TypeDefinition>();
         private static readonly Dictionary<string, Type> types = new Dictionary<string, Type>();
+        private static readonly Dictionary<string, List<MethodDefinition>> substitutes = new Dictionary<string, List<MethodDefinition>>();
+        private static TypeDefinition standIns;
         private static string host;
         private static string game;
 
@@ -82,6 +84,14 @@ namespace StardewModdingAPI.Framework.ModLoading
                 if (!facades.TryGetValue(baseName, out var list)) facades[baseName] = list = new List<TypeDefinition>();
                 list.Add(type);
                 Nest(type, baseName);
+            }
+
+            const string rewriters = "StardewModdingAPI.Framework.ModLoading.Rewriters.";
+            standIns = module.GetType(rewriters + "StandIns");
+            foreach (var method in module.GetType(rewriters + "Substitutes").Methods.Where(method => method.IsPublic))
+            {
+                if (!substitutes.TryGetValue(method.Name, out var list)) substitutes[method.Name] = list = new List<MethodDefinition>();
+                list.Add(method);
             }
         }
 
@@ -457,12 +467,175 @@ namespace StardewModdingAPI.Framework.ModLoading
                 return 1;
             }
 
+            if (Substitute(module, body, instruction, call) || BaseConstructor(module, body, instruction, call)) return 1;
             if (Fill(module, body, instruction, call)) return 1;
             if (UseField(module, instruction, call)) return 1;
             if (Widen(module, instruction, call) || Trim(module, body, instruction, call)) return 1;
+            if (StandInProperty(module, body, instruction, call)) return 1;
             unresolved.Add(call.FullName);
             Disable(module, body, instruction, call);
             return 0;
+        }
+
+        private static bool Substitute(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, MethodReference call)
+        {
+            var wanted = call.GetElementMethod();
+            if (wanted.DeclaringType is GenericInstanceType) return false;
+            var code = instruction.OpCode.Code;
+            var constructor = wanted.Name == ".ctor";
+            if (constructor ? code != Code.Newobj : code != Code.Call && code != Code.Callvirt && code != Code.Ldftn && code != Code.Ldvirtftn) return false;
+            var result = constructor ? wanted.DeclaringType : wanted.ReturnType;
+            var names = constructor ? new[] { wanted.DeclaringType.FullName } : Names(wanted.DeclaringType);
+            var arity = (call as GenericInstanceMethod)?.GenericArguments.Count ?? 0;
+
+            foreach (var name in names)
+            {
+                var key = name.Substring(Math.Max(name.LastIndexOf('.'), name.LastIndexOf('/')) + 1) + "_" + (constructor ? "New" : wanted.Name);
+                if (!substitutes.TryGetValue(key, out var list)) continue;
+                foreach (var method in list)
+                {
+                    var self = wanted.HasThis && !constructor ? 1 : 0;
+                    if (method.GenericParameters.Count != arity || method.Parameters.Count != wanted.Parameters.Count + self) continue;
+                    if (self == 1 && wanted.DeclaringType.IsValueType) continue;
+                    if (wanted.Parameters.Where((p, i) => !Fits(method.Parameters[i + self].ParameterType, p.ParameterType)).Any()) continue;
+                    if (!Fits(method.ReturnType, result)) continue;
+                    var cast = Sig(method.ReturnType) != Sig(result);
+                    var pointer = code == Code.Ldftn || code == Code.Ldvirtftn;
+                    if (pointer && cast) continue;
+
+                    MethodReference replacement = module.ImportReference(method);
+                    if (call is GenericInstanceMethod generic)
+                    {
+                        var instance = new GenericInstanceMethod(replacement);
+                        foreach (var argument in generic.GenericArguments) instance.GenericArguments.Add(argument);
+                        replacement = instance;
+                    }
+                    var previous = instruction.Previous?.OpCode.Code;
+                    if (previous == Code.Constrained || previous == Code.Tail) Clear(instruction.Previous);
+                    if (code == Code.Ldvirtftn && instruction.Previous?.OpCode == OpCodes.Dup) Clear(instruction.Previous);
+                    instruction.OpCode = pointer ? OpCodes.Ldftn : OpCodes.Call;
+                    instruction.Operand = replacement;
+                    if (cast)
+                    {
+                        Lengthen(body);
+                        body.GetILProcessor().InsertAfter(instruction, Instruction.Create(OpCodes.Castclass, result));
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool Fits(TypeReference own, TypeReference wanted)
+        {
+            if (Sig(own) == Sig(wanted)) return true;
+            return own.FullName == "System.Object" && !wanted.IsValueType && !(wanted is GenericParameter)
+                && !(wanted is ByReferenceType) && wanted.FullName != "System.Void";
+        }
+
+        // A mod's own menu calling base(x, y, width, height) on a page that needs extra arguments on Android
+        private static bool BaseConstructor(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, MethodReference call)
+        {
+            if (call.Name != ".ctor" || instruction.OpCode != OpCodes.Call || call.Parameters.Count != 4) return false;
+            var name = call.DeclaringType.FullName;
+            var collections = name == "StardewValley.Menus.CollectionsPage";
+            if (!collections && name != "StardewValley.Menus.SkillsPage") return false;
+            if (call.Parameters.Any(p => p.ParameterType.FullName != "System.Int32")) return false;
+            var target = Find(name)?.GetConstructors(Declared).FirstOrDefault(found => found.GetParameters().Length == (collections ? 7 : 6));
+            if (target == null) return false;
+
+            var locals = call.Parameters.Select(p => new VariableDefinition(module.TypeSystem.Int32)).ToList();
+            foreach (var local in locals) body.Variables.Add(local);
+            body.InitLocals = true;
+            var added = Enumerable.Reverse(locals).Select(local => Instruction.Create(OpCodes.Stloc, local))
+                .Concat(locals.Select(local => Instruction.Create(OpCodes.Ldloc, local)))
+                .ToList();
+            added.Add(Instruction.Create(OpCodes.Ldc_R4, 1f));
+            added.Add(Instruction.Create(OpCodes.Ldc_R4, 1f));
+            if (collections) added.Add(Instruction.Create(OpCodes.Ldloc, locals[0]));
+            Splice(module, body, instruction, added, target);
+            return true;
+        }
+
+        private static bool Usable(TypeReference type)
+        {
+            if (type.ContainsGenericParameter) return false;
+            if (type is GenericInstanceType generic) return Usable(generic.ElementType) && generic.GenericArguments.All(Usable);
+            if (type is TypeSpecification specification) return Usable(specification.ElementType);
+            return !IsGame(type) || Find(type.FullName) != null;
+        }
+
+        // Only for names Android has nothing under; a member of a different shape stays switched off
+        private static bool Absent(TypeReference declaring, string name)
+        {
+            if (declaring is GenericInstanceType) return false;
+            var real = Find(declaring.FullName);
+            return real != null && !real.IsValueType && !Chain(real).Any(type => type.GetMember(name, Declared).Length > 0);
+        }
+
+        private static MethodReference StandIn(ModuleDefinition module, string name, TypeReference type)
+        {
+            var method = new GenericInstanceMethod(module.ImportReference(standIns.Methods.First(found => found.Name == name)));
+            method.GenericArguments.Add(type);
+            return method;
+        }
+
+        private static string Key(TypeReference declaring, string member)
+        {
+            var name = declaring.FullName;
+            return name.Substring(Math.Max(name.LastIndexOf('.'), name.LastIndexOf('/')) + 1) + "." + member;
+        }
+
+        private static bool StandInProperty(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, MethodReference call)
+        {
+            if (instruction.OpCode != OpCodes.Call && instruction.OpCode != OpCodes.Callvirt) return false;
+            var prefix = instruction.Previous?.OpCode.Code;
+            if (prefix == Code.Constrained || prefix == Code.Tail) return false;
+            var get = call.Name.StartsWith("get_") && call.Parameters.Count == 0;
+            var set = call.Name.StartsWith("set_") && call.Parameters.Count == 1;
+            if (!get && !set) return false;
+            var type = get ? call.ReturnType : call.Parameters[0].ParameterType;
+            var member = call.Name.Substring(4);
+            if (!Usable(type) || !Absent(call.DeclaringType, member)) return false;
+
+            var method = StandIn(module, (get ? "Get" : "Set") + (call.HasThis ? "" : "Static"), type);
+            Lengthen(body);
+            instruction.OpCode = OpCodes.Ldstr;
+            instruction.Operand = Key(call.DeclaringType, member);
+            body.GetILProcessor().InsertAfter(instruction, Instruction.Create(OpCodes.Call, method));
+            return true;
+        }
+
+        private static bool UseStandIn(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, FieldReference field)
+        {
+            var code = instruction.OpCode.Code;
+            string name;
+            switch (code)
+            {
+                case Code.Ldfld: name = "Get"; break;
+                case Code.Stfld: name = "Set"; break;
+                case Code.Ldflda: name = "Address"; break;
+                case Code.Ldsfld: name = "GetStatic"; break;
+                case Code.Stsfld: name = "SetStatic"; break;
+                case Code.Ldsflda: name = "AddressStatic"; break;
+                default: return false;
+            }
+            if (!Usable(field.FieldType) || !Absent(field.DeclaringType, field.Name)) return false;
+            if (instruction.Previous?.OpCode == OpCodes.Volatile) Clear(instruction.Previous);
+            var method = StandIn(module, name, field.FieldType);
+            Lengthen(body);
+            instruction.OpCode = OpCodes.Ldstr;
+            instruction.Operand = Key(field.DeclaringType, field.Name);
+            body.GetILProcessor().InsertAfter(instruction, Instruction.Create(OpCodes.Call, method));
+            return true;
+        }
+
+        private static void Lengthen(Mono.Cecil.Cil.MethodBody body)
+        {
+            foreach (var other in body.Instructions)
+            {
+                if (longBranches.TryGetValue(other.OpCode.Code, out var longer)) other.OpCode = longer;
+            }
         }
 
         private static bool UseField(ModuleDefinition module, Instruction instruction, MethodReference call)
@@ -671,6 +844,11 @@ namespace StardewModdingAPI.Framework.ModLoading
         {
             if (!address && !type.IsValueType)
             {
+                if (IsCollection(type))
+                {
+                    yield return Instruction.Create(OpCodes.Call, StandIn(body.Method.Module, "Default", type));
+                    yield break;
+                }
                 yield return Instruction.Create(OpCodes.Ldnull);
                 yield break;
             }
@@ -680,6 +858,13 @@ namespace StardewModdingAPI.Framework.ModLoading
             yield return Instruction.Create(OpCodes.Ldloca, local);
             yield return Instruction.Create(OpCodes.Initobj, type);
             yield return Instruction.Create(address ? OpCodes.Ldloca : OpCodes.Ldloc, local);
+        }
+
+        private static bool IsCollection(TypeReference type)
+        {
+            if (!(type is ArrayType) && !(type is GenericInstanceType)) return false;
+            return (type is ArrayType || type.Namespace == "System.Collections.Generic"
+                || type.GetElementType().Namespace == "System.Collections.Generic") && Usable(type);
         }
 
         private static void Replace(Mono.Cecil.Cil.MethodBody body, Instruction instruction, List<Instruction> added)
@@ -831,7 +1016,20 @@ namespace StardewModdingAPI.Framework.ModLoading
                             {
                                 if (longBranches.TryGetValue(other.OpCode.Code, out var longer)) other.OpCode = longer;
                             }
-                            body.GetILProcessor().InsertAfter(instruction, Instruction.Create(OpCodes.Isinst, field.FieldType));
+                            var cast = Instruction.Create(OpCodes.Isinst, field.FieldType);
+                            var processor = body.GetILProcessor();
+                            processor.InsertAfter(instruction, cast);
+                            var next = cast.Next;
+                            if (next != null && field.FieldType.Name.StartsWith("Clickable"))
+                            {
+                                var copy = Instruction.Create(OpCodes.Dup);
+                                var found = Instruction.Create(OpCodes.Brtrue, next);
+                                var drop = Instruction.Create(OpCodes.Pop);
+                                processor.InsertAfter(cast, copy);
+                                processor.InsertAfter(copy, found);
+                                processor.InsertAfter(found, drop);
+                                processor.InsertAfter(drop, Instruction.Create(OpCodes.Call, StandIn(module, "Default", field.FieldType)));
+                            }
                             return 1;
                         }
                         if ((load && asked.IsAssignableFrom(existing.FieldType)) || (store && existing.FieldType.IsAssignableFrom(asked)))
@@ -881,6 +1079,7 @@ namespace StardewModdingAPI.Framework.ModLoading
                     return 1;
                 }
             }
+            if (UseStandIn(module, body, instruction, field)) return 1;
             unresolved.Add(field.FullName);
             return 0;
         }
