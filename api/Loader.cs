@@ -19,12 +19,13 @@ namespace StardewModdingAPI
         internal static string Path;
         private static readonly HashSet<string> seen = new HashSet<string>();
         private static int lines;
+        private static readonly object gate = new object();
         internal static bool Verbose;
 
         internal static void Write(string text)
         {
             if (lines++ >= 5000) return;
-            File.AppendAllText(Path, text.Substring(0, Math.Min(text.Length, 900)) + "\n");
+            lock (gate) File.AppendAllText(Path, text.Substring(0, Math.Min(text.Length, 900)) + "\n");
         }
 
         internal static void Once(string text)
@@ -165,7 +166,18 @@ namespace StardewModdingAPI
             {
                 Log.Write(manifest.Name + " warning: required mod " + dependency.UniqueID + " is not loaded");
             }
-            var types = LoadAssembly(Path.Combine(folder, manifest.EntryDll)).GetTypes();
+            var assembly = LoadAssembly(Path.Combine(folder, manifest.EntryDll));
+            Type[] types;
+            try
+            {
+                types = assembly.GetTypes();
+            }
+            catch (ReflectionTypeLoadException e)
+            {
+                // one feature the game can't support shouldn't stop the rest of the mod
+                Log.Write(manifest.Name + " has parts that can't load: " + e.LoaderExceptions.FirstOrDefault()?.Message);
+                types = e.Types.Where(found => found != null).ToArray();
+            }
             var type = types.First(candidate => !candidate.IsAbstract && typeof(Mod).IsAssignableFrom(candidate));
             var mod = (Mod)Activator.CreateInstance(type);
             mod.ModManifest = manifest;
