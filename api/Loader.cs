@@ -46,6 +46,8 @@ namespace StardewModdingAPI
             AppDomain.CurrentDomain.AssemblyResolve += (sender, args) =>
             {
                 var wanted = new AssemblyName(args.Name).Name;
+                // PC mods name the game assembly with a space, including inside attributes
+                if (wanted == "Stardew Valley") wanted = "StardewValley";
                 return AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(assembly => assembly.GetName().Name == wanted)
                     ?? LoadBundled(wanted);
             };
