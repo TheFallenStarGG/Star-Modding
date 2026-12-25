@@ -19,6 +19,7 @@ namespace StardewModdingAPI.Framework.ModLoading
         private static readonly Dictionary<string, Type> types = new Dictionary<string, Type>();
         private static readonly Dictionary<string, List<MethodDefinition>> substitutes = new Dictionary<string, List<MethodDefinition>>();
         private static TypeDefinition standIns;
+        private static TypeDefinition reflection;
         private static string host;
         private static string game;
 
@@ -88,6 +89,7 @@ namespace StardewModdingAPI.Framework.ModLoading
 
             const string rewriters = "StardewModdingAPI.Framework.ModLoading.Rewriters.";
             standIns = module.GetType(rewriters + "StandIns");
+            reflection = module.GetType(rewriters + "GameReflection");
             foreach (var method in module.GetType(rewriters + "Substitutes").Methods.Where(method => method.IsPublic))
             {
                 if (!substitutes.TryGetValue(method.Name, out var list)) substitutes[method.Name] = list = new List<MethodDefinition>();
@@ -442,8 +444,27 @@ namespace StardewModdingAPI.Framework.ModLoading
             return result;
         }
 
+        private static bool Reflective(ModuleDefinition module, Instruction instruction, MethodReference call)
+        {
+            if (instruction.OpCode != OpCodes.Call && instruction.OpCode != OpCodes.Callvirt) return false;
+            var owner = call.DeclaringType.FullName;
+            if (owner != "System.Type" && owner != "System.Reflection.MethodBase") return false;
+            var target = reflection.Methods.Where(method => method.IsPublic && method.Name == call.Name).FirstOrDefault(method =>
+            {
+                var parameters = method.Parameters;
+                return parameters.Count == call.Parameters.Count + 1
+                    && parameters[0].ParameterType.FullName == owner
+                    && !call.Parameters.Where((p, i) => p.ParameterType.FullName != parameters[i + 1].ParameterType.FullName).Any();
+            });
+            if (target == null) return false;
+            instruction.OpCode = OpCodes.Call;
+            instruction.Operand = module.ImportReference(target);
+            return true;
+        }
+
         private static int RewriteCall(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, MethodReference call, ISet<string> unresolved)
         {
+            if (Reflective(module, instruction, call)) return 1;
             if (!IsGame(call.DeclaringType) || Exists(call)) return 0;
 
             var target = FindFacade(instruction, call);
@@ -533,7 +554,6 @@ namespace StardewModdingAPI.Framework.ModLoading
                 && !(wanted is ByReferenceType) && wanted.FullName != "System.Void";
         }
 
-        // A mod's own menu calling base(x, y, width, height) on a page that needs extra arguments on Android
         private static bool BaseConstructor(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, MethodReference call)
         {
             if (call.Name != ".ctor" || instruction.OpCode != OpCodes.Call || call.Parameters.Count != 4) return false;
@@ -565,7 +585,6 @@ namespace StardewModdingAPI.Framework.ModLoading
             return !IsGame(type) || Find(type.FullName) != null;
         }
 
-        // Only for names Android has nothing under; a member of a different shape stays switched off
         private static bool Absent(TypeReference declaring, string name)
         {
             if (declaring is GenericInstanceType) return false;
