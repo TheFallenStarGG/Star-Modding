@@ -419,7 +419,8 @@ public class MainActivity extends Activity {
         for (ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(null, 0, 5)) {
             if (exit.getTimestamp() >= played && played > 0 && exit.getProcessName().endsWith(":game")) {
                 crashed = exit.getReason() == ApplicationExitInfo.REASON_CRASH
-                        || exit.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE;
+                        || exit.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE
+                        || exit.getReason() == ApplicationExitInfo.REASON_ANR;
                 out.append("Game closed: reason ").append(exit.getReason())
                         .append(", status ").append(exit.getStatus())
                         .append(' ').append(exit.getDescription()).append('\n');
@@ -435,6 +436,9 @@ public class MainActivity extends Activity {
                         }
                     }
                     out.append(CrashReport.read(exit));
+                }
+                if (exit.getReason() == ApplicationExitInfo.REASON_ANR) {
+                    out.append(CrashReport.mainThread(exit));
                 }
                 break;
             }
