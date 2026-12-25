@@ -36,7 +36,7 @@ final class ModHost {
         if (path.length > placeholder.length) throw new IOException("Library path is too long: " + library);
         boolean found = false;
         for (int i = 0; i + placeholder.length <= data.length; i++) {
-            if (Arrays.equals(data, i, i + placeholder.length, placeholder, 0, placeholder.length)) {
+            if (matches(data, i, placeholder)) {
                 Arrays.fill(data, i, i + placeholder.length, (byte) 0);
                 System.arraycopy(path, 0, data, i, path.length);
                 found = true;
@@ -45,6 +45,13 @@ final class ModHost {
         }
         if (!found) throw new IOException("Harmony was not prepared for Android");
         Files.write(assembly.toPath(), data);
+    }
+
+    private static boolean matches(byte[] data, int offset, byte[] expected) {
+        for (int i = 0; i < expected.length; i++) {
+            if (data[offset + i] != expected[i]) return false;
+        }
+        return true;
     }
 
     static File modsFile(Context context) {
