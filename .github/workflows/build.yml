@@ -2,12 +2,28 @@ name: Build Star Modding
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish as a release (forces everyone to update)
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check the signing setup
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          if [ ! -f signing/release.p12 ] || [ -z "$SIGNING_PASSWORD" ]; then
+            echo "::error::Add the SIGNING_PASSWORD secret and run the Create signing key workflow first."
+            exit 1
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -49,8 +65,16 @@ jobs:
         with:
           gradle-version: 8.9
       - run: gradle :app:assembleDebug --no-daemon
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+      - run: cp app/build/outputs/apk/debug/app-debug.apk StarModding.apk
       - uses: actions/upload-artifact@v4
         with:
           name: StarModding-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: StarModding.apk
           if-no-files-found: error
+      - name: Publish the release
+        if: ${{ inputs.publish }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "build-$GITHUB_RUN_NUMBER" StarModding.apk --target "$GITHUB_SHA" --title "Star Modding build $GITHUB_RUN_NUMBER" --generate-notes --latest
