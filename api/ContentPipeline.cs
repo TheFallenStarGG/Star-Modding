@@ -32,7 +32,6 @@ namespace StardewModdingAPI
                 }
                 catch (Exception)
                 {
-                    // the custom language code has no string unless a custom language is selected
                 }
             }
             return null;
@@ -106,7 +105,6 @@ namespace StardewModdingAPI
         [ThreadStatic]
         private static HashSet<string> loading;
 
-        /// <summary>Whether mods have been loaded, so asset events should be raised.</summary>
         internal static bool Active;
 
         internal static void Track(StarContentManager manager)
@@ -143,7 +141,6 @@ namespace StardewModdingAPI
             }
         }
 
-        /// <summary>Replace any content managers which the game created before the hook was installed.</summary>
         internal static void Adopt()
         {
             var main = Game.Assembly.GetType("StardewValley.Game1", true);
@@ -196,7 +193,6 @@ namespace StardewModdingAPI
             if (string.IsNullOrWhiteSpace(assetName)) return raw();
             var name = new AssetName(assetName);
             loading ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            // loads of the same asset made while it's being loaded get the unedited version
             if (!loading.Add(name.BaseName)) return raw();
             try
             {
@@ -269,7 +265,6 @@ namespace StardewModdingAPI
             return box.Value;
         }
 
-        /// <summary>Load an asset named by <see cref="IModContentHelper.GetInternalAssetName"/>.</summary>
         private static object Internal(IAssetName name, Type type)
         {
             var parts = name.Name.Split('/', 3);
@@ -287,7 +282,6 @@ namespace StardewModdingAPI
             return ModEvents.Shared.OnAssetRequested(new AssetName(assetName), type).Loaders.Count > 0;
         }
 
-        /// <summary>Apply mod changes to assets which the game loaded before the mods were ready.</summary>
         internal static void ApplyToLoaded()
         {
             Invalidate(info =>
@@ -316,7 +310,6 @@ namespace StardewModdingAPI
             return true;
         }
 
-        /// <summary>Drop a cached asset. Textures, dictionaries and lists are reloaded into the existing object, since the game keeps references to them.</summary>
         private static void Reload(StarContentManager manager, (string, int) key, CachedAsset asset)
         {
             var loaded = Loaded(manager);
@@ -359,7 +352,15 @@ namespace StardewModdingAPI
             if (from is Texture2D source && to is Texture2D target)
             {
                 if (source.Width != target.Width || source.Height != target.Height) return false;
-                target.SetData(Textures.Pixels(source));
+                try
+                {
+                    if (Textures.StoredSize(source) != Textures.StoredSize(target)) return false;
+                    Textures.CopyStored(source, target);
+                }
+                catch (ArgumentException e)
+                {
+                    throw new InvalidOperationException("Texture sizes disagree. New: " + Textures.Describe(source) + ". Old: " + Textures.Describe(target), e);
+                }
                 return true;
             }
             if (from is IDictionary entries && to is IDictionary dictionary && !dictionary.IsReadOnly)
