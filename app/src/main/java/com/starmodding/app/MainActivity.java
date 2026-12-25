@@ -22,6 +22,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -152,6 +153,27 @@ public class MainActivity extends Activity {
 
         updater = new Updater(this);
         updater.start();
+
+        askForBackupAccess();
+    }
+
+    private void askForBackupAccess() {
+        if (Backup.allowed()) return;
+        new AlertDialog.Builder(this)
+                .setTitle("Keep your farms and mods safe")
+                .setMessage("Allow file access so Star Modding can back up to Download/StarModding. "
+                        + "Without it, uninstalling the app deletes your farms and mods.")
+                .setNegativeButton("Not now", null)
+                .setPositiveButton("Allow", (dialog, which) -> startActivity(new Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + getPackageName()))))
+                .show();
+    }
+
+    private void backUp() {
+        String error = Backup.run(getApplicationContext());
+        if (error == null) return;
+        runOnUiThread(() -> Toast.makeText(this, "Backup failed: " + error, Toast.LENGTH_LONG).show());
     }
 
     private int dp(int value) {
@@ -266,15 +288,25 @@ public class MainActivity extends Activity {
         ModHost.errorsFile(this).delete();
         ModHost.modsFile(this).delete();
         getPreferences(MODE_PRIVATE).edit().putLong("played", System.currentTimeMillis()).apply();
-        startActivity(new Intent().setClassName(this, GameLauncher.ACTIVITY)
-                .putExtra("game", game)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        String selected = game;
+        play.setEnabled(false);
+        worker.execute(() -> {
+            backUp();
+            runOnUiThread(() -> {
+                play.setEnabled(true);
+                startActivity(new Intent().setClassName(this, GameLauncher.ACTIVITY)
+                        .putExtra("game", selected)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            });
+        });
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         updater.resume();
+        worker.execute(this::backUp);
+        showMods();
         long played = getPreferences(MODE_PRIVATE).getLong("played", 0);
         StringBuilder out = new StringBuilder();
         boolean crashed = false;
