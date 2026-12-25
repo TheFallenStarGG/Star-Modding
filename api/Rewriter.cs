@@ -27,7 +27,9 @@ namespace StardewModdingAPI.Framework.ModLoading
             ["ViewportExtensionsFacade"] = "StardewValley.ViewportExtensions",
             ["WorldMapManagerFacade"] = "StardewValley.WorldMaps.WorldMapManager",
             ["ImplicitConversionOperatorsFacade"] = "*Conversions",
-            ["NetLongFacade"] = "Netcode.NetLong"
+            ["NetLongFacade"] = "Netcode.NetLong",
+            ["SoundBankFacade"] = "StardewValley.ISoundBank",
+            ["CueFacade"] = "StardewValley.ICue"
         };
 
         private static readonly Dictionary<string, string> conversions = new Dictionary<string, string>
@@ -41,6 +43,14 @@ namespace StardewModdingAPI.Framework.ModLoading
         private static readonly Dictionary<string, string> renamed = new Dictionary<string, string>
         {
             ["StardewValley.Locations.BuildableGameLocation"] = "StardewValley.GameLocation"
+        };
+
+        // PC methods whose trailing arguments differ on Android: how many leading arguments to keep
+        private static readonly Dictionary<string, int> trimmed = new Dictionary<string, int>
+        {
+            ["StardewValley.Menus.IClickableMenu::drawToolTip/12"] = 11,
+            ["StardewValley.Menus.ItemGrabMenu::.ctor/18"] = 16,
+            ["StardewValley.Menus.MenuWithInventory::.ctor/8"] = 3
         };
 
         private static readonly Dictionary<Code, OpCode> longBranches = new Dictionary<Code, OpCode>
@@ -149,6 +159,14 @@ namespace StardewModdingAPI.Framework.ModLoading
                     continue;
                 }
                 if (reference.DeclaringType != null) continue;
+                if (reference.Namespace == "Force.DeepCloner")
+                {
+                    // built into the PC game, shipped separately with the loader
+                    var cloner = module.AssemblyReferences.FirstOrDefault(found => found.Name == "DeepCloner");
+                    if (cloner == null) module.AssemblyReferences.Add(cloner = new AssemblyNameReference("DeepCloner", new Version(0, 10, 0, 0)));
+                    reference.Scope = cloner;
+                    continue;
+                }
                 Type moved = null;
                 if (renamed.TryGetValue(reference.FullName, out var next))
                 {
@@ -224,7 +242,7 @@ namespace StardewModdingAPI.Framework.ModLoading
             if (type.IsByRef) return Sig(type.GetElementType()) + "&";
             if (type.IsArray) return Sig(type.GetElementType()) + "[" + new string(',', type.GetArrayRank() - 1) + "]";
             if (type.IsGenericParameter) return (type.DeclaringMethod != null ? "!!" : "!") + type.GenericParameterPosition;
-            if (type.IsGenericType && !type.IsGenericTypeDefinition)
+            if (type.IsGenericType)
             {
                 return type.GetGenericTypeDefinition().FullName.Replace('+', '/') + "<" + string.Join(",", type.GetGenericArguments().Select(Sig)) + ">";
             }
@@ -338,6 +356,7 @@ namespace StardewModdingAPI.Framework.ModLoading
 
             if (Fill(module, body, instruction, call)) return 1;
             if (UseField(module, instruction, call)) return 1;
+            if (Widen(module, instruction, call) || Trim(module, body, instruction, call)) return 1;
             unresolved.Add(call.FullName);
             return 0;
         }
@@ -403,11 +422,17 @@ namespace StardewModdingAPI.Framework.ModLoading
                 .FirstOrDefault();
             if (best == null) return false;
 
+            var added = best.GetParameters().Skip(count).SelectMany(parameter => Default(module, body, parameter)).ToList();
+            Splice(module, body, instruction, added, best);
+            return true;
+        }
+
+        private static void Splice(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, List<Instruction> added, MethodBase best)
+        {
             foreach (var other in body.Instructions)
             {
                 if (longBranches.TryGetValue(other.OpCode.Code, out var longer)) other.OpCode = longer;
             }
-            var added = best.GetParameters().Skip(count).SelectMany(parameter => Default(module, body, parameter)).ToList();
             var final = Instruction.Create(OpCodes.Nop);
             final.OpCode = instruction.OpCode;
             final.Operand = module.ImportReference(best);
@@ -421,6 +446,48 @@ namespace StardewModdingAPI.Framework.ModLoading
                 processor.InsertAfter(last, next);
                 last = next;
             }
+        }
+
+        // Android returns List<T> where PC mods expect IList<T>
+        private static bool Widen(ModuleDefinition module, Instruction instruction, MethodReference call)
+        {
+            const string wider = "System.Collections.Generic.IList`1<";
+            var wanted = Sig(call.ReturnType);
+            if (!wanted.StartsWith(wider) || call.DeclaringType is GenericInstanceType || call is GenericInstanceMethod) return false;
+            var real = Find(call.DeclaringType.FullName);
+            if (real == null) return false;
+            var narrower = "System.Collections.Generic.List`1<" + wanted.Substring(wider.Length);
+            var found = Chain(real).SelectMany(type => type.GetMethods(Declared)).FirstOrDefault(method =>
+                method.Name == call.Name && method.IsStatic != call.HasThis && Sig(method.ReturnType) == narrower
+                && method.GetParameters().Length == call.Parameters.Count
+                && !method.GetParameters().Where((p, i) => Sig(p.ParameterType) != Sig(call.Parameters[i].ParameterType)).Any());
+            if (found == null) return false;
+            instruction.Operand = module.ImportReference(found);
+            return true;
+        }
+
+        private static bool Trim(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, MethodReference call)
+        {
+            var key = call.DeclaringType.FullName + "::" + call.Name + "/" + call.Parameters.Count;
+            if (!trimmed.TryGetValue(key, out var keep)) return false;
+            if (instruction.OpCode == OpCodes.Ldftn || instruction.OpCode == OpCodes.Ldvirtftn) return false;
+            var real = Find(call.DeclaringType.FullName);
+            if (real == null) return false;
+            IEnumerable<MethodBase> candidates = call.Name == ".ctor"
+                ? real.GetConstructors(Declared).Cast<MethodBase>()
+                : real.GetMethods(Declared).Where(method => method.Name == call.Name);
+            var best = candidates.FirstOrDefault(method =>
+            {
+                var parameters = method.GetParameters();
+                return method.IsStatic != call.HasThis && parameters.Length >= keep
+                    && !parameters.Take(keep).Where((p, i) => Sig(p.ParameterType) != Sig(call.Parameters[i].ParameterType)).Any()
+                    && parameters.Skip(keep).All(p => p.IsOptional);
+            });
+            if (best == null) return false;
+            var added = Enumerable.Range(0, call.Parameters.Count - keep).Select(_ => Instruction.Create(OpCodes.Pop))
+                .Concat(best.GetParameters().Skip(keep).SelectMany(parameter => Default(module, body, parameter)))
+                .ToList();
+            Splice(module, body, instruction, added, best);
             return true;
         }
 
