@@ -13,6 +13,11 @@ namespace StardewValley
         public InputButton(bool mouseLeft) { }
     }
 
+    public class InputState
+    {
+        public virtual KeyboardState GetKeyboardState() => default;
+    }
+
     public class WorldDate
     {
         protected WorldDate() { }
