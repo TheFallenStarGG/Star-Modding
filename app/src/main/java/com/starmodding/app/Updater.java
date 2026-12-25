@@ -9,15 +9,17 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Process;
 import android.provider.Settings;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -25,6 +27,9 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.Signature;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -38,6 +43,7 @@ final class Updater {
     private final SharedPreferences saved;
     private AlertDialog dialog;
     private boolean waitingForPermission;
+    private JSONObject pending;
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override
@@ -63,17 +69,30 @@ final class Updater {
         if (BuildConfig.REPO.isEmpty()) return;
         show(new AlertDialog.Builder(activity).setMessage("Checking for updates..."));
         worker.execute(() -> {
+            Payload.prune(activity);
             try {
-                JSONObject release = latest();
-                String tag = release.getString("tag_name");
+                String tag = new JSONObject(new String(fetch("https://api.github.com/repos/"
+                        + BuildConfig.REPO + "/releases/latest"), StandardCharsets.UTF_8)).getString("tag_name");
                 if (tag.startsWith(TAG_PREFIX)) {
                     saved.edit().putInt("latest", Integer.parseInt(tag.substring(TAG_PREFIX.length()))).apply();
                 }
             } catch (Exception ignored) {
             }
+            boolean needed = outdated();
+            if (needed) {
+                try {
+                    JSONObject manifest = manifest();
+                    if (!apkNeeded(manifest) && !Payload.differs(activity, manifest)) {
+                        Payload.skip(activity, manifest);
+                        needed = false;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            boolean show = needed;
             ui(() -> {
                 dismiss();
-                if (outdated()) require(null);
+                if (show) require(null);
             });
         });
     }
@@ -92,7 +111,7 @@ final class Updater {
     }
 
     private boolean outdated() {
-        return saved.getInt("latest", 0) > BuildConfig.VERSION_CODE;
+        return saved.getInt("latest", 0) > Payload.build(activity);
     }
 
     private void require(String problem) {
@@ -100,8 +119,63 @@ final class Updater {
         show(new AlertDialog.Builder(activity)
                 .setTitle("Update required")
                 .setMessage(problem == null ? message : message + "\n\n" + problem)
-                .setPositiveButton("OK", (d, which) -> install())
+                .setPositiveButton("OK", (d, which) -> update())
                 .setNegativeButton("Close", (d, which) -> close()));
+    }
+
+    private void update() {
+        show(new AlertDialog.Builder(activity)
+                .setTitle("Updating")
+                .setMessage("Checking what changed...")
+                .setNegativeButton("Close", (d, which) -> close()));
+        AlertDialog progress = dialog;
+        worker.execute(() -> {
+            try {
+                pending = manifest();
+                if (apkNeeded(pending)) {
+                    ui(this::install);
+                    return;
+                }
+                Payload.apply(activity, pending, downloads(pending.getInt("build")),
+                        (done, total) -> ui(() -> progress.setMessage("Downloading file " + (done + 1) + " of " + total)));
+                ui(this::restartPrompt);
+            } catch (Exception e) {
+                ui(() -> require("Update failed: " + e.getMessage()));
+            }
+        });
+    }
+
+    private void restartPrompt() {
+        show(new AlertDialog.Builder(activity)
+                .setTitle("Restart required")
+                .setMessage("The update is downloaded. Restart Star Modding to use it.")
+                .setPositiveButton("Restart", (d, which) -> restart())
+                .setNegativeButton("Close", (d, which) -> close()));
+    }
+
+    private static String downloads(int build) {
+        return "https://github.com/" + BuildConfig.REPO + "/releases/download/" + TAG_PREFIX + build + "/";
+    }
+
+    private static boolean apkNeeded(JSONObject manifest) throws Exception {
+        return !BuildConfig.SHELL.equals(manifest.getString("shell"));
+    }
+
+    private JSONObject manifest() throws Exception {
+        int build = saved.getInt("latest", 0);
+        byte[] data = fetch(downloads(build) + "files.json");
+        byte[] signature = fetch(downloads(build) + "files.sig");
+        PackageInfo info = activity.getPackageManager()
+                .getPackageInfo(activity.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+        X509Certificate certificate = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
+                new ByteArrayInputStream(info.signingInfo.getApkContentsSigners()[0].toByteArray()));
+        Signature verifier = Signature.getInstance("SHA256withRSA");
+        verifier.initVerify(certificate.getPublicKey());
+        verifier.update(data);
+        if (!verifier.verify(signature)) throw new IOException("The update is not signed with the right key");
+        JSONObject manifest = new JSONObject(new String(data, StandardCharsets.UTF_8));
+        if (manifest.getInt("build") != build) throw new IOException("The file list is for a different build");
+        return manifest;
     }
 
     private void install() {
@@ -124,13 +198,7 @@ final class Updater {
             PackageInstaller installer = activity.getPackageManager().getPackageInstaller();
             int id = -1;
             try {
-                JSONArray assets = latest().getJSONArray("assets");
-                String address = null;
-                for (int i = 0; i < assets.length(); i++) {
-                    JSONObject asset = assets.getJSONObject(i);
-                    if (ASSET.equals(asset.getString("name"))) address = asset.getString("browser_download_url");
-                }
-                if (address == null) throw new IOException("The release has no " + ASSET);
+                String address = downloads(saved.getInt("latest", 0)) + ASSET;
 
                 PackageInstaller.SessionParams params =
                         new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
@@ -179,7 +247,7 @@ final class Updater {
         });
     }
 
-    private static HttpURLConnection open(String address) throws IOException {
+    static HttpURLConnection open(String address) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
         connection.setConnectTimeout(8000);
         connection.setReadTimeout(20000);
@@ -192,14 +260,14 @@ final class Updater {
         return connection;
     }
 
-    private static JSONObject latest() throws Exception {
-        HttpURLConnection connection = open("https://api.github.com/repos/" + BuildConfig.REPO + "/releases/latest");
+    private static byte[] fetch(String address) throws IOException {
+        HttpURLConnection connection = open(address);
         try (InputStream in = connection.getInputStream()) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[8192];
             int read;
             while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
-            return new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+            return out.toByteArray();
         } finally {
             connection.disconnect();
         }
@@ -221,10 +289,24 @@ final class Updater {
         dialog = null;
     }
 
+    private void restart() {
+        stopOtherProcesses();
+        activity.startActivity(Intent.makeRestartActivityTask(activity.getComponentName()));
+        Process.killProcess(Process.myPid());
+    }
+
     private void close() {
         for (ActivityManager.AppTask task : activity.getSystemService(ActivityManager.class).getAppTasks()) {
             task.finishAndRemoveTask();
         }
+        stopOtherProcesses();
         Process.killProcess(Process.myPid());
+    }
+
+    private void stopOtherProcesses() {
+        for (ActivityManager.RunningAppProcessInfo process
+                : activity.getSystemService(ActivityManager.class).getRunningAppProcesses()) {
+            if (process.uid == Process.myUid() && process.pid != Process.myPid()) Process.killProcess(process.pid);
+        }
     }
 }
