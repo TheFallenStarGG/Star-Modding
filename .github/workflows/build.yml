@@ -31,7 +31,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - run: dotnet build managed/StarHost.csproj -c Release -o managed/out
+      - run: dotnet build managed/StarHost.csproj -c Release -o managed/out -p:ContinuousIntegrationBuild=true -p:IncludeSourceRevisionInInformationalVersion=false
       - run: dotnet run --project tools/Redirect -c Release -- managed/out/0Harmony.dll
       - run: dotnet run --project tools/Rebase -c Release -- managed/out/StardewModdingAPI.dll StardewModdingAPI.Framework.ModLoading.Rewriters.StardewValley_1_6.SoundEffectFacade MonoGame.Framework Microsoft.Xna.Framework.Audio.SoundEffect
       - name: Check the modding API against the official list
@@ -64,6 +64,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
+      - name: Fingerprint the launcher
+        run: echo "SHELL_HASH=$(git ls-files -s app settings.gradle | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
       - run: gradle :app:assembleDebug --no-daemon
         env:
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
@@ -77,4 +79,21 @@ jobs:
         if: ${{ inputs.publish }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "build-$GITHUB_RUN_NUMBER" StarModding.apk --target "$GITHUB_SHA" --title "Star Modding build $GITHUB_RUN_NUMBER" --generate-notes --latest
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          mkdir dist
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, shutil
+          root = pathlib.Path("app/src/main/assets")
+          files = {}
+          for path in sorted(root.rglob("*")):
+              if path.is_file():
+                  digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                  files[path.relative_to(root).as_posix()] = digest
+                  shutil.copyfile(path, pathlib.Path("dist") / digest)
+          manifest = {"build": int(os.environ["GITHUB_RUN_NUMBER"]), "shell": os.environ["SHELL_HASH"], "files": files}
+          pathlib.Path("dist/files.json").write_text(json.dumps(manifest))
+          PY
+          openssl dgst -sha256 -sign <(openssl pkcs12 -in signing/release.p12 -nocerts -nodes -passin env:SIGNING_PASSWORD) -out dist/files.sig dist/files.json
+          cp StarModding.apk dist/
+          gh release create "build-$GITHUB_RUN_NUMBER" dist/* --target "$GITHUB_SHA" --title "Star Modding build $GITHUB_RUN_NUMBER" --generate-notes --latest
