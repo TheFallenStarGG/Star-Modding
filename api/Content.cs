@@ -467,7 +467,15 @@ namespace StardewModdingAPI
                 xnb ??= new ContentManager(((ContentManager)Game.Read("content")).ServiceProvider, folder);
                 loaded = xnb.Load<TData>(Path.ChangeExtension(Path.GetRelativePath(folder, path), null));
             }
+            else if (extension == ".tmx" || extension == ".tbin")
+            {
+                loaded = Framework.MapFiles.Load(path);
+            }
             else throw new NotSupportedException("Star Modding can't load " + extension + " files yet");
+            if (loaded?.GetType().FullName == "xTile.Map")
+            {
+                Framework.MapFiles.FixTileSheets(loaded, folder, path, name => GetInternalAssetName(name).Name);
+            }
             if (shared || extension == ".xnb") cache[(path, typeof(TData))] = loaded;
             return (TData)loaded;
         }
