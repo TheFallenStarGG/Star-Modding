@@ -3,6 +3,9 @@ package com.starmodding.app;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipboardManager;
+import android.content.ContentValues;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
@@ -32,6 +35,7 @@ import android.widget.TextView;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
@@ -114,6 +118,7 @@ public class MainActivity extends Activity {
             }
         });
         tools.addView(detailed);
+        tools.addView(button("Export game DLLs", CARD_BUTTON, v -> exportGameFiles()));
         EditText command = new EditText(this);
         command.setHint("Console command, e.g. help");
         command.setSingleLine(true);
@@ -327,6 +332,41 @@ public class MainActivity extends Activity {
         }
         crashText.setText(out.length() == 0 ? "Nothing logged yet" : out.substring(Math.max(0, out.length() - 100000)));
         if (crashed) crashText.setVisibility(View.VISIBLE);
+    }
+
+    private void exportGameFiles() {
+        String name = game;
+        if (name == null) {
+            Toast.makeText(this, "Select the game first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // queued behind unpacking, which runs on the same worker
+        worker.execute(() -> {
+            String message = "Saved to Download/StarModding";
+            try {
+                File folder = new File(new File(getFilesDir(), "game"), name);
+                for (String file : new String[]{"StardewValley.dll", "StardewValley.GameData.dll"}) {
+                    exportToDownloads(new File(folder, file));
+                }
+            } catch (IOException | RuntimeException e) {
+                message = "Export failed: " + e.getMessage();
+            }
+            String result = message;
+            runOnUiThread(() -> Toast.makeText(this, result, Toast.LENGTH_LONG).show());
+        });
+    }
+
+    private void exportToDownloads(File source) throws IOException {
+        if (!source.isFile()) throw new IOException(source.getName() + " has not been unpacked");
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, source.getName());
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/StarModding");
+        Uri target = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (target == null) throw new IOException("Could not create " + source.getName());
+        try (OutputStream out = getContentResolver().openOutputStream(target)) {
+            Files.copy(source.toPath(), out);
+        }
     }
 
     private void pickMods() {
