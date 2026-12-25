@@ -19,10 +19,11 @@ namespace StardewModdingAPI
         internal static string Path;
         private static readonly HashSet<string> seen = new HashSet<string>();
         private static int lines;
+        internal static bool Verbose;
 
         internal static void Write(string text)
         {
-            if (lines++ >= 500) return;
+            if (lines++ >= 5000) return;
             File.AppendAllText(Path, text.Substring(0, Math.Min(text.Length, 900)) + "\n");
         }
 
@@ -40,6 +41,7 @@ namespace StardewModdingAPI
         {
             Log.Path = Path.Combine(folder, "mods.txt");
             File.WriteAllText(Log.Path, "Waiting for the game to load mods\n");
+            Log.Verbose = File.Exists(Path.Combine(folder, "verbose.txt"));
             mods = File.ReadAllText(Path.Combine(folder, "mods-path.txt"));
             AppDomain.CurrentDomain.AssemblyResolve += (sender, args) =>
             {
@@ -50,6 +52,7 @@ namespace StardewModdingAPI
             Game.Assembly = Assembly.Load("StardewValley");
             Rewriter.Start(folder);
             Hooks.Install(new Harmony("StarModding.Loader"));
+            CommandQueue.Watch(folder);
         }
 
         private static Assembly LoadBundled(string name)
@@ -308,16 +311,16 @@ namespace StardewModdingAPI
             this.name = name;
         }
 
-        public bool IsVerbose => false;
+        public bool IsVerbose => StardewModdingAPI.Log.Verbose;
 
         public void Log(string message, LogLevel level = LogLevel.Trace)
         {
-            if (level >= LogLevel.Info) StardewModdingAPI.Log.Write("[" + name + "] " + message);
+            if (level >= LogLevel.Info || IsVerbose) StardewModdingAPI.Log.Write("[" + name + "] " + message);
         }
 
         public void LogOnce(string message, LogLevel level = LogLevel.Trace)
         {
-            if (level >= LogLevel.Info) StardewModdingAPI.Log.Once("[" + name + "] " + message);
+            if (level >= LogLevel.Info || IsVerbose) StardewModdingAPI.Log.Once("[" + name + "] " + message);
         }
 
         public void VerboseLog(string message)
