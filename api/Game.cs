@@ -218,6 +218,21 @@ namespace StardewModdingAPI
             }
         }
 
+        private static void GuardEarlyRandom()
+        {
+            var main = Game.Assembly.GetType("StardewValley.Game1", true);
+            var getter = AccessTools.PropertyGetter(main, "UseLegacyRandom")
+                ?? throw new MissingMethodException("StardewValley.Game1", "UseLegacyRandom");
+            new Harmony("StarModding.Random").Patch(getter, finalizer: new HarmonyMethod(AccessTools.Method(typeof(Hooks), nameof(AfterLegacyRandom))));
+        }
+
+        private static Exception AfterLegacyRandom(Exception __exception, ref bool __result)
+        {
+            if (!(__exception is NullReferenceException)) return __exception;
+            __result = false;
+            return null;
+        }
+
         private static void AfterUpdate()
         {
             try
@@ -229,6 +244,7 @@ namespace StardewModdingAPI
                     InstallSaving(new Harmony("StarModding.Saving"));
                     Try(ContentPipeline.Adopt, "existing content managers");
                     Try(StarModHooks.Install, "game hooks");
+                    Try(GuardEarlyRandom, "early random seeds");
                     Loader.LoadMods();
                     ContentPipeline.Active = true;
                     ModEvents.Shared.OnGameLaunched();
