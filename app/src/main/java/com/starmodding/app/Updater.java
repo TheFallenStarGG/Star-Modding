@@ -43,6 +43,8 @@ final class Updater {
     private final SharedPreferences saved;
     private AlertDialog dialog;
     private boolean waitingForPermission;
+    private boolean checking;
+    private boolean checked;
     private JSONObject pending;
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
@@ -66,17 +68,30 @@ final class Updater {
 
     void start() {
         activity.registerReceiver(receiver, new IntentFilter(STATUS));
-        if (BuildConfig.REPO.isEmpty()) return;
-        show(new AlertDialog.Builder(activity).setMessage("Checking for updates..."));
+    }
+
+    void resume() {
+        if (waitingForPermission) {
+            waitingForPermission = false;
+            if (activity.getPackageManager().canRequestPackageInstalls()) download();
+            else require("Allow Star Modding to install apps to update it.");
+            return;
+        }
+        if (dialog == null || !dialog.isShowing()) check();
+    }
+
+    private void check() {
+        if (checking || BuildConfig.REPO.isEmpty()) return;
+        checking = true;
+        boolean first = !checked;
+        if (first) show(new AlertDialog.Builder(activity).setMessage("Checking for updates..."));
         worker.execute(() -> {
             Payload.prune(activity);
+            String failure = null;
             try {
-                String tag = new JSONObject(new String(fetch("https://api.github.com/repos/"
-                        + BuildConfig.REPO + "/releases/latest"), StandardCharsets.UTF_8)).getString("tag_name");
-                if (tag.startsWith(TAG_PREFIX)) {
-                    saved.edit().putInt("latest", Integer.parseInt(tag.substring(TAG_PREFIX.length()))).apply();
-                }
-            } catch (Exception ignored) {
+                saved.edit().putInt("latest", latestBuild()).apply();
+            } catch (Exception e) {
+                failure = e.getClass().getSimpleName() + ": " + e.getMessage();
             }
             boolean needed = outdated();
             if (needed) {
@@ -89,19 +104,47 @@ final class Updater {
                 } catch (Exception ignored) {
                 }
             }
-            boolean show = needed;
+            boolean update = needed;
+            String problem = failure;
             ui(() -> {
-                dismiss();
-                if (show) require(null);
+                checking = false;
+                checked = true;
+                if (first) dismiss();
+                if (update) require(null);
+                else if (first && problem != null) checkFailed(problem);
             });
         });
     }
 
-    void resume() {
-        if (!waitingForPermission) return;
-        waitingForPermission = false;
-        if (activity.getPackageManager().canRequestPackageInstalls()) download();
-        else require("Allow Star Modding to install apps to update it.");
+    private void checkFailed(String problem) {
+        show(new AlertDialog.Builder(activity)
+                .setTitle("Could not check for updates")
+                .setMessage(problem)
+                .setPositiveButton("Retry", (d, which) -> {
+                    checked = false;
+                    dialog = null;
+                    check();
+                })
+                .setNegativeButton("Continue", null));
+    }
+
+    private static int latestBuild() throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(
+                "https://github.com/" + BuildConfig.REPO + "/releases/latest").openConnection();
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(20000);
+            connection.setRequestProperty("User-Agent", "StarModding");
+            int code = connection.getResponseCode();
+            String location = connection.getHeaderField("Location");
+            if (location == null) throw new IOException("GitHub returned " + code);
+            String tag = location.substring(location.lastIndexOf('/') + 1);
+            if (!tag.startsWith(TAG_PREFIX)) throw new IOException("No release was found");
+            return Integer.parseInt(tag.substring(TAG_PREFIX.length()));
+        } finally {
+            connection.disconnect();
+        }
     }
 
     void destroy() {
