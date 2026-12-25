@@ -97,6 +97,7 @@ public class GameLauncher extends AppComponentFactory {
 
             @Override
             public void onActivityStopped(Activity a) {
+                Backup.soon(application);
             }
 
             @Override
@@ -150,6 +151,7 @@ public class GameLauncher extends AppComponentFactory {
             }
         });
         ModHost.start(application, game);
+        Backup.schedule(application);
         return (Activity) code.loadClass(main).newInstance();
     }
 
