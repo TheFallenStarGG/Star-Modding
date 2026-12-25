@@ -1,5 +1,6 @@
 package com.starmodding.app;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -99,6 +100,8 @@ final class ModInstaller {
         File folder;
         String name, version, author;
         boolean enabled;
+        String id;
+        final List<String> requires = new ArrayList<>();
     }
 
     static List<Info> scan(File mods, boolean enabled) {
@@ -118,6 +121,8 @@ final class ModInstaller {
                     if (name != null) info.name = name;
                     info.version = field(json, "Version");
                     info.author = field(json, "Author");
+                    info.id = field(json, "UniqueID");
+                    requirements(json, info.requires);
                 } catch (IOException | JSONException e) {
                     info.name += " (unreadable manifest)";
                 }
@@ -125,6 +130,29 @@ final class ModInstaller {
             found.add(info);
         }
         return found;
+    }
+
+    private static void requirements(JSONObject json, List<String> out) {
+        JSONObject pack = json.optJSONObject(key(json, "ContentPackFor"));
+        if (pack != null) add(out, field(pack, "UniqueID"));
+        JSONArray list = json.optJSONArray(key(json, "Dependencies"));
+        for (int i = 0; list != null && i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item != null && item.optBoolean(key(item, "IsRequired"), true)) add(out, field(item, "UniqueID"));
+        }
+    }
+
+    private static void add(List<String> list, String value) {
+        if (value != null) list.add(value);
+    }
+
+    private static String key(JSONObject json, String wanted) {
+        Iterator<String> keys = json.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (key.equalsIgnoreCase(wanted)) return key;
+        }
+        return wanted;
     }
 
     private static JSONObject parse(InputStream in) throws IOException, JSONException {
