@@ -45,12 +45,9 @@ namespace StardewModdingAPI.Framework.ModLoading
             ["StardewValley.Locations.BuildableGameLocation"] = "StardewValley.GameLocation"
         };
 
-        // PC methods whose trailing arguments differ on Android: how many leading arguments to keep
+        // PC methods where matching types alone would pass the wrong values: how many leading arguments to keep
         private static readonly Dictionary<string, int> trimmed = new Dictionary<string, int>
         {
-            ["StardewValley.Menus.IClickableMenu::drawToolTip/12"] = 11,
-            ["StardewValley.Menus.OptionsElement::draw/4"] = 3,
-            ["StardewValley.Menus.ItemGrabMenu::.ctor/18"] = 16,
             ["StardewValley.Menus.MenuWithInventory::.ctor/8"] = 3
         };
 
@@ -128,7 +125,14 @@ namespace StardewModdingAPI.Framework.ModLoading
                     foreach (var instruction in method.Body.Instructions.ToList())
                     {
                         if (instruction.Operand is MethodReference call) changed += RewriteCall(module, method.Body, instruction, call, unresolved);
-                        else if (instruction.Operand is FieldReference field) changed += RewriteField(module, instruction, field, unresolved);
+                        else if (instruction.Operand is FieldReference field)
+                        {
+                            var missed = new SortedSet<string>();
+                            changed += RewriteField(module, instruction, field, missed);
+                            if (missed.Count == 0) continue;
+                            unresolved.UnionWith(missed);
+                            Disable(module, method.Body, instruction, field);
+                        }
                     }
                 }
             }
@@ -138,7 +142,7 @@ namespace StardewModdingAPI.Framework.ModLoading
             if (changed > 0) Log.Write(label + ": rewrote " + changed + " old references");
             if (unresolved.Count > 0)
             {
-                Log.Write(label + ": " + unresolved.Count + " references have no replacement");
+                Log.Write(label + ": " + unresolved.Count + " references don't exist on Android and were switched off");
                 foreach (var name in unresolved.Take(60)) Log.Write("  " + name);
             }
 
@@ -362,6 +366,7 @@ namespace StardewModdingAPI.Framework.ModLoading
             if (UseField(module, instruction, call)) return 1;
             if (Widen(module, instruction, call) || Trim(module, body, instruction, call)) return 1;
             unresolved.Add(call.FullName);
+            Disable(module, body, instruction, call);
             return 0;
         }
 
@@ -542,6 +547,75 @@ namespace StardewModdingAPI.Framework.ModLoading
             }
         }
 
+        // Nothing on Android matches. Swap the access for one that does nothing and gives an empty value,
+        // so the rest of the mod's method still runs instead of failing to compile.
+        private static void Disable(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, MethodReference call)
+        {
+            var code = instruction.OpCode.Code;
+            if (code != Code.Call && code != Code.Callvirt && code != Code.Newobj) return;
+            // a base constructor call has to stay
+            if (call.Name == ".ctor" && code != Code.Newobj) return;
+            var result = code == Code.Newobj ? call.DeclaringType : call.ReturnType;
+            if (result.ContainsGenericParameter) return;
+            var pops = call.Parameters.Count + (call.HasThis && code != Code.Newobj ? 1 : 0);
+            var added = Enumerable.Range(0, pops).Select(_ => Instruction.Create(OpCodes.Pop)).ToList();
+            if (code == Code.Newobj && !result.IsValueType) added.Add(Instruction.Create(OpCodes.Ldnull));
+            else if (result.FullName != "System.Void") added.AddRange(Empty(body, result, false));
+            Replace(body, instruction, added);
+        }
+
+        private static void Disable(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, FieldReference field)
+        {
+            var type = field.FieldType;
+            if (type.ContainsGenericParameter) return;
+            var code = instruction.OpCode.Code;
+            var pops = code == Code.Ldfld || code == Code.Ldflda || code == Code.Stsfld ? 1 : code == Code.Stfld ? 2 : 0;
+            var added = Enumerable.Range(0, pops).Select(_ => Instruction.Create(OpCodes.Pop)).ToList();
+            if (code == Code.Ldfld || code == Code.Ldsfld) added.AddRange(Empty(body, type, false));
+            else if (code == Code.Ldflda || code == Code.Ldsflda) added.AddRange(Empty(body, type, true));
+            else if (code != Code.Stfld && code != Code.Stsfld) return;
+            Replace(body, instruction, added);
+        }
+
+        private static IEnumerable<Instruction> Empty(Mono.Cecil.Cil.MethodBody body, TypeReference type, bool address)
+        {
+            if (!address && !type.IsValueType)
+            {
+                yield return Instruction.Create(OpCodes.Ldnull);
+                yield break;
+            }
+            var local = new VariableDefinition(type);
+            body.Variables.Add(local);
+            body.InitLocals = true;
+            yield return Instruction.Create(OpCodes.Ldloca, local);
+            yield return Instruction.Create(OpCodes.Initobj, type);
+            yield return Instruction.Create(address ? OpCodes.Ldloca : OpCodes.Ldloc, local);
+        }
+
+        private static void Replace(Mono.Cecil.Cil.MethodBody body, Instruction instruction, List<Instruction> added)
+        {
+            var previous = instruction.Previous?.OpCode.Code;
+            if (previous == Code.Constrained || previous == Code.Tail || previous == Code.Volatile) Clear(instruction.Previous);
+            foreach (var other in body.Instructions)
+            {
+                if (longBranches.TryGetValue(other.OpCode.Code, out var longer)) other.OpCode = longer;
+            }
+            if (added.Count == 0)
+            {
+                Clear(instruction);
+                return;
+            }
+            instruction.OpCode = added[0].OpCode;
+            instruction.Operand = added[0].Operand;
+            var processor = body.GetILProcessor();
+            var last = instruction;
+            foreach (var next in added.Skip(1))
+            {
+                processor.InsertAfter(last, next);
+                last = next;
+            }
+        }
+
         // Android returns List<T> where PC mods expect IList<T>
         private static bool Widen(ModuleDefinition module, Instruction instruction, MethodReference call)
         {
@@ -563,21 +637,30 @@ namespace StardewModdingAPI.Framework.ModLoading
         private static bool Trim(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, MethodReference call)
         {
             var key = call.DeclaringType.FullName + "::" + call.Name + "/" + call.Parameters.Count;
-            if (!trimmed.TryGetValue(key, out var keep)) return false;
+            var listed = trimmed.TryGetValue(key, out var limit);
             if (instruction.OpCode == OpCodes.Ldftn || instruction.OpCode == OpCodes.Ldvirtftn) return false;
             var real = Find(call.DeclaringType.FullName);
             if (real == null) return false;
             IEnumerable<MethodBase> candidates = call.Name == ".ctor"
                 ? real.GetConstructors(Declared).Cast<MethodBase>()
                 : real.GetMethods(Declared).Where(method => method.Name == call.Name);
-            var best = candidates.FirstOrDefault(method =>
+            int Leading(MethodBase method)
             {
                 var parameters = method.GetParameters();
-                return method.IsStatic != call.HasThis && parameters.Length >= keep
-                    && !parameters.Take(keep).Where((p, i) => Sig(p.ParameterType) != Sig(call.Parameters[i].ParameterType)).Any()
-                    && parameters.Skip(keep).All(p => p.IsOptional);
-            });
+                var length = Math.Min(listed ? limit : call.Parameters.Count, parameters.Length);
+                var same = 0;
+                while (same < length && Sig(parameters[same].ParameterType) == Sig(call.Parameters[same].ParameterType)) same++;
+                return same;
+            }
+            var best = candidates
+                .Where(method => !method.IsGenericMethod && method.IsStatic != call.HasThis
+                    && (!(method is MethodInfo info) || Sig(info.ReturnType) == Sig(call.ReturnType)))
+                .Where(method => Leading(method) < call.Parameters.Count && (listed ? Leading(method) == limit : Leading(method) > 0)
+                    && method.GetParameters().Skip(Leading(method)).All(p => p.IsOptional))
+                .OrderByDescending(Leading)
+                .FirstOrDefault();
             if (best == null) return false;
+            var keep = Leading(best);
             var added = Enumerable.Range(0, call.Parameters.Count - keep).Select(_ => Instruction.Create(OpCodes.Pop))
                 .Concat(best.GetParameters().Skip(keep).SelectMany(parameter => Default(module, body, parameter)))
                 .ToList();
