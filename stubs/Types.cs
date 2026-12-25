@@ -7,8 +7,6 @@ using Microsoft.Xna.Framework.Input;
 
 namespace StardewValley
 {
-    public enum Season { Spring, Summer, Fall, Winter }
-
     public struct InputButton
     {
         public InputButton(Keys key) { }
