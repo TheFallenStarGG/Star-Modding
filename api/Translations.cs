@@ -138,11 +138,11 @@ namespace StardewModdingAPI
                     try
                     {
                         var words = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                        var found = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path), Json.Options);
+                        var found = ModJson.Read<Dictionary<string, string>>(File.ReadAllText(path));
                         foreach (var pair in found ?? new Dictionary<string, string>()) words[pair.Key] = pair.Value;
                         files[Path.GetFileNameWithoutExtension(path)] = words;
                     }
-                    catch (JsonException e)
+                    catch (Newtonsoft.Json.JsonException e)
                     {
                         Log.Write("Bad translation file " + path + ": " + e.Message);
                     }
