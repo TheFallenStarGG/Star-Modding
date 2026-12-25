@@ -40,17 +40,39 @@ namespace StardewModdingAPI.Framework.ModLoading.Rewriters.StardewValley_1_6
 
         public float Pitch
         {
-            set
+            get => Read("Pitch", 0f);
+            set => Write("Pitch", value);
+        }
+
+        public float Volume
+        {
+            get => Read("Volume", 1f);
+            set => Write("Volume", value);
+        }
+
+        public bool IsPitchBeingControlledByRPC => false;
+
+        private float Read(string name, float fallback)
+        {
+            try
             {
-                try
-                {
-                    var cue = Reach.Get<object>(this, "cue");
-                    Reach.Set(cue, "Pitch", value);
-                }
-                catch (Exception e)
-                {
-                    Log.Once("Could not set a sound's pitch: " + e.Message);
-                }
+                return Reach.Get<float>(Reach.Get<object>(this, "cue"), name);
+            }
+            catch (Exception)
+            {
+                return fallback;
+            }
+        }
+
+        private void Write(string name, float value)
+        {
+            try
+            {
+                Reach.Set(Reach.Get<object>(this, "cue"), name, value);
+            }
+            catch (Exception e)
+            {
+                Log.Once("Could not set a sound's " + name + ": " + e.Message);
             }
         }
     }
