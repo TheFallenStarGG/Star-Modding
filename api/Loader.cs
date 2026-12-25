@@ -3,13 +3,13 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using HarmonyLib;
 using StardewModdingAPI.Events;
 using StardewModdingAPI.Framework;
 using StardewModdingAPI.Framework.Logging;
+using StardewModdingAPI.Framework.ModLoading;
 using StardewModdingAPI.Utilities;
 
 namespace StardewModdingAPI
@@ -44,10 +44,29 @@ namespace StardewModdingAPI
             AppDomain.CurrentDomain.AssemblyResolve += (sender, args) =>
             {
                 var wanted = new AssemblyName(args.Name).Name;
-                return AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(assembly => assembly.GetName().Name == wanted);
+                return AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(assembly => assembly.GetName().Name == wanted)
+                    ?? LoadBundled(wanted);
             };
             Game.Assembly = Assembly.Load("StardewValley");
+            Rewriter.Start(folder);
             Hooks.Install(new Harmony("StarModding.Loader"));
+        }
+
+        private static Assembly LoadBundled(string name)
+        {
+            if (mods == null || !Directory.Exists(mods)) return null;
+            var file = Directory.EnumerateFiles(mods, "*.dll", SearchOption.AllDirectories)
+                .FirstOrDefault(path => Path.GetFileNameWithoutExtension(path).Equals(name, StringComparison.OrdinalIgnoreCase));
+            return file == null ? null : LoadAssembly(file);
+        }
+
+        private static Assembly LoadAssembly(string file)
+        {
+            var name = AssemblyName.GetAssemblyName(file).Name;
+            var loaded = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(assembly => assembly.GetName().Name == name);
+            if (loaded != null) return loaded;
+            var bytes = File.ReadAllBytes(file);
+            return Assembly.Load(Rewriter.Rewrite(bytes, Path.GetDirectoryName(file), Path.GetFileName(file)));
         }
 
         internal static readonly List<ModInfo> Registry = new List<ModInfo>();
@@ -141,9 +160,7 @@ namespace StardewModdingAPI
             {
                 Log.Write(manifest.Name + " warning: required mod " + dependency.UniqueID + " is not loaded");
             }
-            var bytes = File.ReadAllBytes(Path.Combine(folder, manifest.EntryDll));
-            Rename(bytes, "Stardew Valley", "StardewValley");
-            var types = Assembly.Load(bytes).GetTypes();
+            var types = LoadAssembly(Path.Combine(folder, manifest.EntryDll)).GetTypes();
             var type = types.First(candidate => !candidate.IsAbstract && typeof(Mod).IsAssignableFrom(candidate));
             var mod = (Mod)Activator.CreateInstance(type);
             mod.ModManifest = manifest;
@@ -153,17 +170,6 @@ namespace StardewModdingAPI
             mod.Entry(mod.Helper);
             Registry.Add(new ModInfo(manifest, mod, null));
             Log.Write(manifest.Name + " loaded");
-        }
-
-        private static void Rename(byte[] data, string from, string to)
-        {
-            var old = Encoding.UTF8.GetBytes(from + "\0");
-            var replacement = new byte[old.Length];
-            Encoding.UTF8.GetBytes(to).CopyTo(replacement, 0);
-            for (var i = 0; i <= data.Length - old.Length; i++)
-            {
-                if (data.AsSpan(i, old.Length).SequenceEqual(old)) replacement.CopyTo(data, i);
-            }
         }
     }
 
