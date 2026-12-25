@@ -100,7 +100,7 @@ namespace StardewModdingAPI.Framework.ModLoading
 
         internal static byte[] Rewrite(byte[] data, string folder, string label)
         {
-            var resolver = new DefaultAssemblyResolver();
+            var resolver = new LoadedResolver();
             var folders = AppDomain.CurrentDomain.GetAssemblies()
                 .Where(assembly => !assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location))
                 .Select(assembly => Path.GetDirectoryName(assembly.Location))
@@ -150,6 +150,80 @@ namespace StardewModdingAPI.Framework.ModLoading
             using var output = new MemoryStream();
             module.Write(output);
             return output.ToArray();
+        }
+
+        // Some game assemblies can't be found on disk, but saving a rewritten mod still needs their enum types
+        private sealed class LoadedResolver : DefaultAssemblyResolver
+        {
+            private readonly Dictionary<string, AssemblyDefinition> stubs = new Dictionary<string, AssemblyDefinition>();
+
+            public override AssemblyDefinition Resolve(AssemblyNameReference name)
+            {
+                if (stubs.TryGetValue(name.Name, out var stub)) return stub;
+                try
+                {
+                    return base.Resolve(name);
+                }
+                catch (AssemblyResolutionException)
+                {
+                    var loaded = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(found => found.GetName().Name == name.Name);
+                    if (loaded == null) throw;
+                    return stubs[name.Name] = Describe(loaded);
+                }
+            }
+
+            private static AssemblyDefinition Describe(Assembly loaded)
+            {
+                var own = loaded.GetName();
+                var assembly = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition(own.Name, own.Version), own.Name, ModuleKind.Dll);
+                var module = assembly.MainModule;
+                var added = new Dictionary<Type, TypeDefinition>();
+
+                TypeDefinition Add(Type type)
+                {
+                    if (added.TryGetValue(type, out var known)) return known;
+                    var made = new TypeDefinition(type.IsNested ? "" : type.Namespace ?? "", type.Name,
+                        type.IsNested ? Mono.Cecil.TypeAttributes.NestedPublic : Mono.Cecil.TypeAttributes.Public);
+                    added[type] = made;
+                    if (type.IsNested) Add(type.DeclaringType).NestedTypes.Add(made);
+                    else module.Types.Add(made);
+                    if (type.IsEnum)
+                    {
+                        made.BaseType = new TypeReference("System", "Enum", module, module.TypeSystem.CoreLibrary);
+                        made.Fields.Add(new FieldDefinition("value__",
+                            Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.SpecialName | Mono.Cecil.FieldAttributes.RTSpecialName,
+                            Underlying(module, Enum.GetUnderlyingType(type))));
+                    }
+                    return made;
+                }
+
+                Type[] types;
+                try
+                {
+                    types = loaded.GetTypes();
+                }
+                catch (ReflectionTypeLoadException error)
+                {
+                    types = error.Types.Where(type => type != null).ToArray();
+                }
+                foreach (var type in types.Where(type => type.IsEnum)) Add(type);
+                return assembly;
+            }
+
+            private static TypeReference Underlying(ModuleDefinition module, Type type)
+            {
+                switch (Type.GetTypeCode(type))
+                {
+                    case TypeCode.SByte: return module.TypeSystem.SByte;
+                    case TypeCode.Byte: return module.TypeSystem.Byte;
+                    case TypeCode.Int16: return module.TypeSystem.Int16;
+                    case TypeCode.UInt16: return module.TypeSystem.UInt16;
+                    case TypeCode.UInt32: return module.TypeSystem.UInt32;
+                    case TypeCode.Int64: return module.TypeSystem.Int64;
+                    case TypeCode.UInt64: return module.TypeSystem.UInt64;
+                    default: return module.TypeSystem.Int32;
+                }
+            }
         }
 
         private static void MoveTypes(ModuleDefinition module)
