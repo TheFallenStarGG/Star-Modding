@@ -17,6 +17,7 @@ jobs:
           dotnet-version: 8.0.x
       - run: dotnet build managed/StarHost.csproj -c Release -o managed/out
       - run: dotnet run --project tools/Redirect -c Release -- managed/out/0Harmony.dll
+      - run: dotnet run --project tools/Rebase -c Release -- managed/out/StardewModdingAPI.dll StardewModdingAPI.Framework.ModLoading.Rewriters.StardewValley_1_6.SoundEffectFacade MonoGame.Framework Microsoft.Xna.Framework.Audio.SoundEffect
       - name: Check the modding API against the official list
         env:
           GH_TOKEN: ${{ github.token }}
