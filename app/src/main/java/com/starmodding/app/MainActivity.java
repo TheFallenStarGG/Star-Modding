@@ -23,6 +23,7 @@ import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -33,6 +34,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -96,6 +98,41 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Log copied", Toast.LENGTH_SHORT).show();
         }));
         logCard.addView(crashText);
+
+        LinearLayout tools = card(column, "Tools");
+        File verbose = new File(getCodeCacheDir(), "verbose.txt");
+        Switch detailed = new Switch(this);
+        detailed.setText("Detailed logging (applies next launch)");
+        detailed.setTextColor(Color.WHITE);
+        detailed.setChecked(verbose.isFile());
+        detailed.setOnCheckedChangeListener((view, checked) -> {
+            try {
+                if (checked) verbose.createNewFile();
+                else verbose.delete();
+            } catch (IOException e) {
+                Toast.makeText(this, e.getMessage(), Toast.LENGTH_SHORT).show();
+            }
+        });
+        tools.addView(detailed);
+        EditText command = new EditText(this);
+        command.setHint("Console command, e.g. help");
+        command.setSingleLine(true);
+        command.setTextColor(Color.WHITE);
+        command.setHintTextColor(MUTED);
+        tools.addView(command);
+        tools.addView(button("Send command", CARD_BUTTON, v -> {
+            String line = command.getText().toString().trim();
+            if (line.isEmpty()) return;
+            try {
+                Files.write(new File(getCodeCacheDir(), "commands.txt").toPath(),
+                        (line + "\n").getBytes(StandardCharsets.UTF_8),
+                        StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                command.setText("");
+                Toast.makeText(this, "Runs once a save is loaded", Toast.LENGTH_SHORT).show();
+            } catch (IOException e) {
+                Toast.makeText(this, e.getMessage(), Toast.LENGTH_SHORT).show();
+            }
+        }));
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(column);
@@ -288,7 +325,7 @@ public class MainActivity extends Activity {
                 out.append(e.getMessage());
             }
         }
-        crashText.setText(out.length() == 0 ? "Nothing logged yet" : out);
+        crashText.setText(out.length() == 0 ? "Nothing logged yet" : out.substring(Math.max(0, out.length() - 100000)));
         if (crashed) crashText.setVisibility(View.VISIBLE);
     }
 
@@ -366,6 +403,15 @@ public class MainActivity extends Activity {
             String detail = (mod.version == null ? "" : "v" + mod.version + "  ")
                     + (mod.author == null ? "" : "by " + mod.author);
             labels.addView(text(detail, 12, MUTED));
+            if (mod.enabled) {
+                List<String> missing = new ArrayList<>();
+                for (String id : mod.requires) {
+                    if (mods.stream().noneMatch(other -> other.enabled && id.equalsIgnoreCase(other.id))) missing.add(id);
+                }
+                if (!missing.isEmpty()) {
+                    labels.addView(text("\u26A0 Needs: " + String.join(", ", missing), 12, 0xFFFFB454));
+                }
+            }
             row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
 
             Switch toggle = new Switch(this);
