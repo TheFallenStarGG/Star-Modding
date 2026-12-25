@@ -288,18 +288,24 @@ namespace StardewModdingAPI
         internal static void Press(SButton button) => pressing.Add(button);
         internal static void SuppressScrollWheel() => freezeWheel = true;
 
-        /// <summary>Change the input which the game is about to read.</summary>
-        internal static void Override(ref KeyboardState keyboard, ref MouseState mouse, ref GamePadState pad)
+        internal static KeyboardState Apply(KeyboardState keyboard)
         {
-            if (suppressed.Count == 0 && forced.Count == 0 && !freezeWheel) return;
-
+            if (suppressed.Count == 0 && forced.Count == 0) return keyboard;
             var keys = new HashSet<Keys>(keyboard.GetPressedKeys());
             foreach (var button in forced)
             {
                 if (button.TryGetKeyboard(out var key)) keys.Add(key);
             }
             keys.RemoveWhere(key => suppressed.Contains(key.ToSButton()));
-            keyboard = new KeyboardState(keys.ToArray());
+            return new KeyboardState(keys.ToArray());
+        }
+
+        /// <summary>Change the input which the game is about to read.</summary>
+        internal static void Override(ref KeyboardState keyboard, ref MouseState mouse, ref GamePadState pad)
+        {
+            if (suppressed.Count == 0 && forced.Count == 0 && !freezeWheel) return;
+
+            keyboard = Apply(keyboard);
 
             ButtonState Held(SButton button, ButtonState real)
             {
