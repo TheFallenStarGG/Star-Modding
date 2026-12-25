@@ -34,7 +34,12 @@ jobs:
           name: api-checklist
           path: api-missing.txt
           if-no-files-found: error
-      - run: mkdir -p app/src/main/assets && cp managed/out/StarHost.dll managed/out/0Harmony.dll managed/out/StardewModdingAPI.dll managed/out/SMAPI.Toolkit.CoreInterfaces.dll app/src/main/assets/
+      - run: mkdir -p app/src/main/assets && cp managed/out/StarHost.dll managed/out/0Harmony.dll managed/out/StardewModdingAPI.dll managed/out/SMAPI.Toolkit.CoreInterfaces.dll managed/out/SMAPI.Toolkit.dll app/src/main/assets/
+      - run: |
+          mkdir -p app/src/main/assets/libs
+          for name in Newtonsoft.Json Newtonsoft.Json.Bson System.Net.Http.Formatting Pathoschild.Http.Client Markdig; do
+            cp "managed/out/$name.dll" app/src/main/assets/libs/
+          done
       - run: |
           curl -fsSL -o runtime.nupkg https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.runtime.mono.android-arm64/9.0.8/microsoft.netcore.app.runtime.mono.android-arm64.9.0.8.nupkg
           mkdir -p app/src/main/assets/runtime
