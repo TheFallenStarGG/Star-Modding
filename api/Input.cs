@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using HarmonyLib;
 using StardewValley;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
+using Microsoft.Xna.Framework.Input.Touch;
 using StardewModdingAPI.Events;
 
 namespace StardewModdingAPI
@@ -267,6 +269,9 @@ namespace StardewModdingAPI
 
     internal static class InputState
     {
+        private static Func<IEnumerable<TouchLocation>> touches;
+        private static Vector2? touched;
+        private static object touchPanel;
         private static HashSet<SButton> down = new HashSet<SButton>();
         private static HashSet<SButton> before = new HashSet<SButton>();
         private static int? wheel;
@@ -320,6 +325,45 @@ namespace StardewModdingAPI
                 new GamePadDPad(Arrow(Buttons.DPadUp), Arrow(Buttons.DPadDown), Arrow(Buttons.DPadLeft), Arrow(Buttons.DPadRight)));
         }
 
+        internal static void InstallTouch(Harmony harmony, HarmonyMethod postfix)
+        {
+            var type = typeof(TouchPanel).Assembly.GetType("Microsoft.Xna.Framework.Input.Touch.TouchPanelState", true);
+            var list = AccessTools.Field(type, "_touchState") ?? throw new MissingFieldException(type.FullName, "_touchState");
+            var read = AccessTools.Method(type, "GetState", Type.EmptyTypes) ?? throw new MissingMethodException(type.FullName, "GetState");
+            harmony.Patch(read, postfix: postfix);
+            touches = () => touchPanel == null ? Enumerable.Empty<TouchLocation>() : ((List<TouchLocation>)list.GetValue(touchPanel)).ToArray();
+        }
+
+        internal static void FilterTouches(object panel, ref TouchCollection result)
+        {
+            touchPanel = panel;
+            if (suppressed.Contains(SButton.MouseLeft)) result = new TouchCollection(Array.Empty<TouchLocation>());
+        }
+
+        private static MouseState ApplyTouch(MouseState mouse)
+        {
+            if (touches == null) return mouse;
+            var held = false;
+            try
+            {
+                foreach (var touch in touches())
+                {
+                    if (touch.State != TouchLocationState.Pressed && touch.State != TouchLocationState.Moved) continue;
+                    touched = touch.Position;
+                    held = true;
+                    break;
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Once("Could not read touch input: " + e);
+            }
+            if (!touched.HasValue) return mouse;
+            return new MouseState((int)touched.Value.X, (int)touched.Value.Y, mouse.ScrollWheelValue,
+                held ? ButtonState.Pressed : mouse.LeftButton, mouse.MiddleButton,
+                mouse.RightButton, mouse.XButton1, mouse.XButton2);
+        }
+
         internal static bool IsDown(SButton button) => down.Contains(button);
 
         internal static SButtonState State(SButton button)
@@ -332,7 +376,7 @@ namespace StardewModdingAPI
         {
             before = down;
             down = new HashSet<SButton>(Keyboard.GetState().GetPressedKeys().Select(key => key.ToSButton()));
-            var mouse = Mouse.GetState();
+            var mouse = ApplyTouch(Mouse.GetState());
             if (mouse.LeftButton == ButtonState.Pressed) down.Add(SButton.MouseLeft);
             if (mouse.RightButton == ButtonState.Pressed) down.Add(SButton.MouseRight);
             if (mouse.MiddleButton == ButtonState.Pressed) down.Add(SButton.MouseMiddle);
