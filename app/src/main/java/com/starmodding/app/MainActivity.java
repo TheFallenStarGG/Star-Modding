@@ -1,6 +1,16 @@
 package com.starmodding.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipboardManager;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.view.Gravity;
+import android.widget.Switch;
+import android.widget.Toast;
 import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
 import android.content.ClipData;
@@ -35,7 +45,11 @@ public class MainActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final List<String> packages = new ArrayList<>();
     private TextView gameText;
-    private TextView modsText;
+    private static final int MUTED = 0xFFAAB0C4;
+    private static final int CARD_BUTTON = 0xFF353A4F;
+
+    private LinearLayout modList;
+    private Button play;
     private TextView resultText;
     private TextView crashText;
     private String game;
@@ -44,42 +58,44 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
 
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
-        column.setPadding(pad, pad, pad, pad);
+        getWindow().setBackgroundDrawable(new ColorDrawable(0xFF14161F));
+        LinearLayout column = vertical();
+        column.setPadding(dp(16), dp(16), dp(16), dp(24));
+        column.addView(text("\u2605 Star Modding", 26, 0xFFFFD166));
 
-        TextView title = new TextView(this);
-        title.setText("Star Modding");
-        title.setTextSize(24);
-        column.addView(title);
-
+        LinearLayout gameCard = card(column, "Game");
         Spinner spinner = new Spinner(this);
-        column.addView(spinner);
-
-        gameText = new TextView(this);
+        gameCard.addView(spinner);
+        gameText = text("", 12, MUTED);
         gameText.setTextIsSelectable(true);
-        column.addView(gameText);
+        gameText.setVisibility(View.GONE);
+        gameCard.addView(button("Game details", CARD_BUTTON, v -> toggle(gameText)));
+        gameCard.addView(gameText);
 
-        Button add = new Button(this);
-        add.setText("Add mods");
-        add.setOnClickListener(v -> pickMods());
-        column.addView(add);
-
-        Button play = new Button(this);
-        play.setText("Play");
-        play.setOnClickListener(v -> play());
+        play = button("\u25B6  Play", 0xFF2E7D4F, v -> play());
+        play.setTextSize(20);
+        play.setEnabled(false);
+        play.setAlpha(0.4f);
         column.addView(play);
 
-        crashText = new TextView(this);
+        LinearLayout modsCard = card(column, "Mods");
+        modsCard.addView(button("+  Add mods (.zip)", 0xFF3D5AFE, v -> pickMods()));
+        resultText = text("", 13, MUTED);
+        modsCard.addView(resultText);
+        modList = vertical();
+        modsCard.addView(modList);
+
+        LinearLayout logCard = card(column, "Last session");
+        crashText = text("", 12, MUTED);
         crashText.setTextIsSelectable(true);
-        column.addView(crashText);
-
-        resultText = new TextView(this);
-        column.addView(resultText);
-
-        modsText = new TextView(this);
-        column.addView(modsText);
+        crashText.setVisibility(View.GONE);
+        logCard.addView(button("Show / hide log", CARD_BUTTON, v -> toggle(crashText)));
+        logCard.addView(button("Copy log", CARD_BUTTON, v -> {
+            getSystemService(ClipboardManager.class)
+                    .setPrimaryClip(ClipData.newPlainText("Star Modding log", crashText.getText()));
+            Toast.makeText(this, "Log copied", Toast.LENGTH_SHORT).show();
+        }));
+        logCard.addView(crashText);
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(column);
@@ -90,6 +106,60 @@ public class MainActivity extends Activity {
 
         fillSpinner(spinner);
         showMods();
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density);
+    }
+
+    private LinearLayout vertical() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private TextView text(String value, int size, int color) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        view.setPadding(0, dp(4), 0, dp(4));
+        return view;
+    }
+
+    private static GradientDrawable rounded(int color, int radius) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(radius);
+        return shape;
+    }
+
+    private Button button(String label, int color, View.OnClickListener action) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextColor(Color.WHITE);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), rounded(color, dp(10)), null));
+        button.setOnClickListener(action);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(8);
+        button.setLayoutParams(params);
+        return button;
+    }
+
+    private LinearLayout card(LinearLayout parent, String title) {
+        LinearLayout card = vertical();
+        card.setPadding(dp(14), dp(10), dp(14), dp(14));
+        card.setBackground(rounded(0xFF222533, dp(14)));
+        card.addView(text(title, 18, Color.WHITE));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(12);
+        parent.addView(card, params);
+        return card;
+    }
+
+    private static void toggle(View view) {
+        view.setVisibility(view.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
     }
 
     private void fillSpinner(Spinner spinner) {
@@ -129,6 +199,8 @@ public class MainActivity extends Activity {
 
     private void select(String name) {
         game = name;
+        play.setEnabled(name != null);
+        play.setAlpha(name != null ? 1f : 0.4f);
         if (name == null) {
             gameText.setText("");
             return;
@@ -216,7 +288,8 @@ public class MainActivity extends Activity {
                 out.append(e.getMessage());
             }
         }
-        crashText.setText(out);
+        crashText.setText(out.length() == 0 ? "Nothing logged yet" : out);
+        if (crashed) crashText.setVisibility(View.VISIBLE);
     }
 
     private void pickMods() {
@@ -246,6 +319,10 @@ public class MainActivity extends Activity {
             for (Uri uri : uris) {
                 try {
                     int count = ModInstaller.install(getContentResolver().openInputStream(uri), getCacheDir(), modsDir());
+                    File[] added = modsDir().listFiles();
+                    if (added != null) {
+                        for (File folder : added) ModInstaller.delete(new File(disabledDir(), folder.getName()));
+                    }
                     log.append("Added ").append(count).append(" mod(s)\n");
                 } catch (Exception e) {
                     log.append("Failed: ").append(e.getMessage()).append('\n');
@@ -262,11 +339,72 @@ public class MainActivity extends Activity {
         return new File(getExternalFilesDir(null), "Mods");
     }
 
+    private File disabledDir() {
+        return new File(getExternalFilesDir(null), "DisabledMods");
+    }
+
     private void showMods() {
         worker.execute(() -> {
-            String list = ModInstaller.list(modsDir());
-            runOnUiThread(() -> modsText.setText(list));
+            List<ModInstaller.Info> mods = ModInstaller.scan(modsDir(), true);
+            mods.addAll(ModInstaller.scan(disabledDir(), false));
+            mods.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
+            runOnUiThread(() -> drawMods(mods));
         });
+    }
+
+    private void drawMods(List<ModInstaller.Info> mods) {
+        modList.removeAllViews();
+        long enabled = mods.stream().filter(mod -> mod.enabled).count();
+        modList.addView(text(mods.isEmpty() ? "No mods added yet" : enabled + " of " + mods.size() + " enabled", 13, MUTED));
+        for (ModInstaller.Info mod : mods) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(8), 0, dp(8));
+
+            LinearLayout labels = vertical();
+            labels.addView(text(mod.name, 16, mod.enabled ? Color.WHITE : MUTED));
+            String detail = (mod.version == null ? "" : "v" + mod.version + "  ")
+                    + (mod.author == null ? "" : "by " + mod.author);
+            labels.addView(text(detail, 12, MUTED));
+            row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+
+            Switch toggle = new Switch(this);
+            toggle.setChecked(mod.enabled);
+            toggle.setContentDescription("Enable " + mod.name);
+            toggle.setOnCheckedChangeListener((view, checked) -> setEnabled(mod, checked));
+            row.addView(toggle);
+
+            Button remove = button("\u2715", 0xFF8E3440, v -> confirmRemove(mod));
+            remove.setContentDescription("Remove " + mod.name);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(48), dp(48));
+            params.leftMargin = dp(8);
+            row.addView(remove, params);
+            modList.addView(row);
+        }
+    }
+
+    private void setEnabled(ModInstaller.Info mod, boolean enabled) {
+        worker.execute(() -> {
+            File parent = enabled ? modsDir() : disabledDir();
+            parent.mkdirs();
+            boolean moved = mod.folder.renameTo(new File(parent, mod.folder.getName()));
+            runOnUiThread(() -> {
+                if (!moved) Toast.makeText(this, "Could not move " + mod.name, Toast.LENGTH_SHORT).show();
+                showMods();
+            });
+        });
+    }
+
+    private void confirmRemove(ModInstaller.Info mod) {
+        new AlertDialog.Builder(this)
+                .setTitle("Remove " + mod.name + "?")
+                .setMessage("This deletes the mod's folder, including its settings.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Remove", (dialog, which) -> worker.execute(() -> {
+                    ModInstaller.delete(mod.folder);
+                    runOnUiThread(this::showMods);
+                }))
+                .show();
     }
 
     @Override
