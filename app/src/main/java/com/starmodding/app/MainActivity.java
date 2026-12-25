@@ -8,6 +8,7 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -29,6 +30,7 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -52,8 +54,16 @@ public class MainActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final List<String> packages = new ArrayList<>();
     private TextView gameText;
-    private static final int MUTED = 0xFFAAB0C4;
-    private static final int CARD_BUTTON = 0xFF353A4F;
+    private static final int NIGHT = 0xFF121731;
+    private static final int PANEL = 0xFF1D2447;
+    private static final int RAISED = 0xFF2B3461;
+    private static final int GOLD = 0xFFFFC940;
+    private static final int TEAL = 0xFF2F7D78;
+    private static final int MUTED = 0xFFA9B4D6;
+    private static final int DANGER = 0xFFFF8F8F;
+
+    private TextView backupText;
+    private Button backupAllow;
 
     private LinearLayout modList;
     private Button play;
@@ -66,50 +76,78 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
 
-        getWindow().setBackgroundDrawable(new ColorDrawable(0xFF14161F));
+        getWindow().setBackgroundDrawable(new ColorDrawable(NIGHT));
+        getWindow().setStatusBarColor(NIGHT);
+        getWindow().setNavigationBarColor(NIGHT);
         LinearLayout column = vertical();
-        column.setPadding(dp(16), dp(16), dp(16), dp(24));
-        column.addView(text("\u2605 Star Modding", 26, 0xFFFFD166));
+        column.setPadding(dp(16), dp(16), dp(16), dp(32));
+        column.addView(header());
 
         LinearLayout gameCard = card(column, "Game");
         Spinner spinner = new Spinner(this);
-        gameCard.addView(spinner);
+        spinner.setMinimumHeight(dp(48));
+        FrameLayout field = new FrameLayout(this);
+        field.setBackground(rounded(RAISED, dp(12)));
+        field.addView(spinner, new FrameLayout.LayoutParams(-1, -2));
+        gameCard.addView(field, spaced());
+
+        play = button("\u25B6  Play", GOLD, v -> play());
+        play.setTextColor(NIGHT);
+        play.setTextSize(20);
+        play.setTypeface(null, Typeface.BOLD);
+        play.setMinimumHeight(dp(60));
+        play.setEnabled(false);
+        play.setAlpha(0.4f);
+        gameCard.addView(play);
+
         gameText = text("", 12, MUTED);
         gameText.setTextIsSelectable(true);
         gameText.setVisibility(View.GONE);
-        gameCard.addView(button("Game details", CARD_BUTTON, v -> toggle(gameText)));
+        gameCard.addView(link("Game details", v -> toggle(gameText)));
         gameCard.addView(gameText);
 
-        play = button("\u25B6  Play", 0xFF2E7D4F, v -> play());
-        play.setTextSize(20);
-        play.setEnabled(false);
-        play.setAlpha(0.4f);
-        column.addView(play);
-
         LinearLayout modsCard = card(column, "Mods");
-        modsCard.addView(button("+  Add mods (.zip)", 0xFF3D5AFE, v -> pickMods()));
+        modsCard.addView(button("+  Add mods (.zip)", TEAL, v -> pickMods()));
         resultText = text("", 13, MUTED);
+        resultText.setVisibility(View.GONE);
         modsCard.addView(resultText);
         modList = vertical();
         modsCard.addView(modList);
 
+        LinearLayout backupCard = card(column, "Backup");
+        backupText = text("", 13, MUTED);
+        backupCard.addView(backupText);
+        backupAllow = button("Turn on backups", TEAL, v -> openBackupAccess());
+        backupCard.addView(backupAllow);
+
         LinearLayout logCard = card(column, "Last session");
         crashText = text("", 12, MUTED);
+        crashText.setTypeface(Typeface.MONOSPACE);
         crashText.setTextIsSelectable(true);
         crashText.setVisibility(View.GONE);
-        logCard.addView(button("Show / hide log", CARD_BUTTON, v -> toggle(crashText)));
-        logCard.addView(button("Copy log", CARD_BUTTON, v -> {
+        LinearLayout logButtons = new LinearLayout(this);
+        logButtons.addView(button("Show or hide log", RAISED, v -> toggle(crashText)),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams copy = new LinearLayout.LayoutParams(0, -2, 1);
+        copy.leftMargin = dp(8);
+        logButtons.addView(button("Copy log", RAISED, v -> {
             getSystemService(ClipboardManager.class)
                     .setPrimaryClip(ClipData.newPlainText("Star Modding log", crashText.getText()));
             Toast.makeText(this, "Log copied", Toast.LENGTH_SHORT).show();
-        }));
+        }), copy);
+        logCard.addView(logButtons, spaced());
         logCard.addView(crashText);
 
-        LinearLayout tools = card(column, "Tools");
+        LinearLayout toolsCard = card(column, null);
+        LinearLayout tools = vertical();
+        tools.setVisibility(View.GONE);
+        toolsCard.addView(link("Advanced tools", v -> toggle(tools)));
+        toolsCard.addView(tools);
         File verbose = new File(getCodeCacheDir(), "verbose.txt");
         Switch detailed = new Switch(this);
         detailed.setText("Detailed logging (applies next launch)");
         detailed.setTextColor(Color.WHITE);
+        detailed.setMinimumHeight(dp(48));
         detailed.setChecked(verbose.isFile());
         detailed.setOnCheckedChangeListener((view, checked) -> {
             try {
@@ -120,14 +158,17 @@ public class MainActivity extends Activity {
             }
         });
         tools.addView(detailed);
-        tools.addView(button("Export game DLLs", CARD_BUTTON, v -> exportGameFiles()));
+        tools.addView(button("Export game DLLs", RAISED, v -> exportGameFiles()));
         EditText command = new EditText(this);
         command.setHint("Console command, e.g. help");
         command.setSingleLine(true);
+        command.setTextSize(15);
         command.setTextColor(Color.WHITE);
         command.setHintTextColor(MUTED);
-        tools.addView(command);
-        tools.addView(button("Send command", CARD_BUTTON, v -> {
+        command.setBackground(rounded(NIGHT, dp(12)));
+        command.setPadding(dp(14), dp(12), dp(14), dp(12));
+        tools.addView(command, spaced());
+        tools.addView(button("Send command", RAISED, v -> {
             String line = command.getText().toString().trim();
             if (line.isEmpty()) return;
             try {
@@ -164,16 +205,33 @@ public class MainActivity extends Activity {
                 .setMessage("Allow file access so Star Modding can back up to Download/StarModding. "
                         + "Without it, uninstalling the app deletes your farms and mods.")
                 .setNegativeButton("Not now", null)
-                .setPositiveButton("Allow", (dialog, which) -> startActivity(new Intent(
-                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                        Uri.parse("package:" + getPackageName()))))
+                .setPositiveButton("Allow", (dialog, which) -> openBackupAccess())
                 .show();
+    }
+
+    private void openBackupAccess() {
+        startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:" + getPackageName())));
     }
 
     private void backUp() {
         String error = Backup.run(getApplicationContext());
-        if (error == null) return;
-        runOnUiThread(() -> Toast.makeText(this, "Backup failed: " + error, Toast.LENGTH_LONG).show());
+        runOnUiThread(() -> showBackup(error));
+    }
+
+    private void showBackup(String error) {
+        boolean allowed = Backup.allowed();
+        backupAllow.setVisibility(allowed ? View.GONE : View.VISIBLE);
+        if (!allowed) {
+            backupText.setTextColor(GOLD);
+            backupText.setText("Backups are off. Uninstalling the app would delete your farms and mods.");
+        } else if (error != null) {
+            backupText.setTextColor(DANGER);
+            backupText.setText("Backup failed: " + error);
+        } else {
+            backupText.setTextColor(MUTED);
+            backupText.setText("Your farms and mods are backed up to Download/StarModding.");
+        }
     }
 
     private int dp(int value) {
@@ -202,24 +260,69 @@ public class MainActivity extends Activity {
         return shape;
     }
 
+    private LinearLayout.LayoutParams spaced() {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(8);
+        return params;
+    }
+
     private Button button(String label, int color, View.OnClickListener action) {
         Button button = new Button(this);
         button.setText(label);
         button.setAllCaps(false);
+        button.setTextSize(15);
         button.setTextColor(Color.WHITE);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), rounded(color, dp(10)), null));
+        button.setStateListAnimator(null);
+        button.setMinimumHeight(dp(48));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), rounded(color, dp(12)), null));
         button.setOnClickListener(action);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.topMargin = dp(8);
-        button.setLayoutParams(params);
+        button.setLayoutParams(spaced());
         return button;
+    }
+
+    private Button link(String label, View.OnClickListener action) {
+        Button link = button(label, Color.TRANSPARENT, action);
+        link.setTextColor(MUTED);
+        link.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        link.setPadding(0, 0, 0, 0);
+        return link;
+    }
+
+    private View header() {
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(16), dp(18), dp(16), dp(18));
+        GradientDrawable sky = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF1E2458, TEAL});
+        sky.setCornerRadius(dp(20));
+        header.setBackground(sky);
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.icon_art);
+        icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        icon.setBackground(rounded(NIGHT, dp(16)));
+        icon.setClipToOutline(true);
+        header.addView(icon, new LinearLayout.LayoutParams(dp(72), dp(72)));
+
+        LinearLayout labels = vertical();
+        labels.setPadding(dp(14), 0, 0, 0);
+        TextView title = text("Star Modding", 26, GOLD);
+        title.setTypeface(null, Typeface.BOLD);
+        labels.addView(title);
+        labels.addView(text("Mods for Stardew Valley", 14, Color.WHITE));
+        header.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        return header;
     }
 
     private LinearLayout card(LinearLayout parent, String title) {
         LinearLayout card = vertical();
-        card.setPadding(dp(14), dp(10), dp(14), dp(14));
-        card.setBackground(rounded(0xFF222533, dp(14)));
-        card.addView(text(title, 18, Color.WHITE));
+        card.setPadding(dp(16), dp(12), dp(16), dp(16));
+        card.setBackground(rounded(PANEL, dp(18)));
+        if (title != null) {
+            TextView heading = text(title, 18, Color.WHITE);
+            heading.setTypeface(null, Typeface.BOLD);
+            card.addView(heading);
+        }
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.topMargin = dp(12);
         parent.addView(card, params);
@@ -290,10 +393,12 @@ public class MainActivity extends Activity {
         getPreferences(MODE_PRIVATE).edit().putLong("played", System.currentTimeMillis()).apply();
         String selected = game;
         play.setEnabled(false);
+        play.setText("Starting...");
         worker.execute(() -> {
             backUp();
             runOnUiThread(() -> {
                 play.setEnabled(true);
+                play.setText("\u25B6  Play");
                 startActivity(new Intent().setClassName(this, GameLauncher.ACTIVITY)
                         .putExtra("game", selected)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -426,6 +531,7 @@ public class MainActivity extends Activity {
             uris.add(data.getData());
         }
 
+        resultText.setVisibility(View.VISIBLE);
         resultText.setText("Adding mods...");
         worker.execute(() -> {
             StringBuilder log = new StringBuilder();
@@ -468,40 +574,49 @@ public class MainActivity extends Activity {
     private void drawMods(List<ModInstaller.Info> mods) {
         modList.removeAllViews();
         long enabled = mods.stream().filter(mod -> mod.enabled).count();
-        modList.addView(text(mods.isEmpty() ? "No mods added yet" : enabled + " of " + mods.size() + " enabled", 13, MUTED));
+        TextView summary = text(mods.isEmpty()
+                ? "No mods yet. Tap Add mods and pick one or more .zip files."
+                : enabled + " of " + mods.size() + " enabled", 13, MUTED);
+        summary.setPadding(0, dp(12), 0, dp(4));
+        modList.addView(summary);
         for (ModInstaller.Info mod : mods) {
-            LinearLayout row = new LinearLayout(this);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, dp(8), 0, dp(8));
+            LinearLayout row = vertical();
+            row.setPadding(dp(12), dp(10), dp(12), dp(6));
+            row.setBackground(rounded(RAISED, dp(14)));
 
+            LinearLayout top = new LinearLayout(this);
+            top.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout labels = vertical();
             labels.addView(text(mod.name, 16, mod.enabled ? Color.WHITE : MUTED));
             String detail = (mod.version == null ? "" : "v" + mod.version + "  ")
                     + (mod.author == null ? "" : "by " + mod.author);
             labels.addView(text(detail, 12, MUTED));
+            top.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+
+            Switch toggle = new Switch(this);
+            toggle.setChecked(mod.enabled);
+            toggle.setMinimumHeight(dp(48));
+            toggle.setContentDescription("Enable " + mod.name);
+            toggle.setOnCheckedChangeListener((view, checked) -> setEnabled(mod, checked));
+            top.addView(toggle);
+            row.addView(top);
+
             if (mod.enabled) {
                 List<String> missing = new ArrayList<>();
                 for (String id : mod.requires) {
                     if (mods.stream().noneMatch(other -> other.enabled && id.equalsIgnoreCase(other.id))) missing.add(id);
                 }
                 if (!missing.isEmpty()) {
-                    labels.addView(text("\u26A0 Needs: " + String.join(", ", missing), 12, 0xFFFFB454));
+                    row.addView(text("\u26A0 Needs: " + String.join(", ", missing), 12, GOLD));
                 }
             }
-            row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
 
-            Switch toggle = new Switch(this);
-            toggle.setChecked(mod.enabled);
-            toggle.setContentDescription("Enable " + mod.name);
-            toggle.setOnCheckedChangeListener((view, checked) -> setEnabled(mod, checked));
-            row.addView(toggle);
-
-            Button remove = button("\u2715", 0xFF8E3440, v -> confirmRemove(mod));
+            Button remove = link("Remove", v -> confirmRemove(mod));
+            remove.setTextColor(DANGER);
+            remove.setTextSize(13);
             remove.setContentDescription("Remove " + mod.name);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(48), dp(48));
-            params.leftMargin = dp(8);
-            row.addView(remove, params);
-            modList.addView(row);
+            row.addView(remove, new LinearLayout.LayoutParams(-2, dp(48)));
+            modList.addView(row, spaced());
         }
     }
 
