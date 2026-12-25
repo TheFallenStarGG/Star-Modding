@@ -3,6 +3,7 @@ package com.starmodding.app;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.ByteBuffer;
@@ -23,12 +24,28 @@ final class Archive {
         long offset;
     }
 
+    interface Listener {
+        void progress(long done, long total);
+
+        void waiting();
+
+        void resumed();
+    }
+
+    private static final class Fatal extends IOException {
+        Fatal(String message) {
+            super(message);
+        }
+    }
+
     private final String address;
+    private final Listener listener;
     private final Map<String, Entry> entries = new HashMap<>();
     private long total;
 
-    Archive(String address) throws IOException {
+    Archive(String address, Listener listener) throws IOException {
         this.address = address;
+        this.listener = listener;
         range(0, 1);
         long start = Math.max(0, total - TAIL);
         ByteBuffer tail = ByteBuffer.wrap(range(start, (int) (total - start))).order(ByteOrder.LITTLE_ENDIAN);
@@ -82,27 +99,70 @@ final class Archive {
     }
 
     private byte[] range(long start, int length) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
-        try {
-            connection.setConnectTimeout(8000);
-            connection.setReadTimeout(20000);
-            connection.setRequestProperty("User-Agent", "StarModding");
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            connection.setRequestProperty("Range", "bytes=" + start + "-" + (start + length - 1));
-            int code = connection.getResponseCode();
-            String range = connection.getHeaderField("Content-Range");
-            if (code != 206 || range == null) throw new IOException("GitHub returned " + code);
-            total = Long.parseLong(range.substring(range.lastIndexOf('/') + 1));
-            try (InputStream in = connection.getInputStream()) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream(length);
-                byte[] buffer = new byte[65536];
-                int read;
-                while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
-                if (out.size() != length) throw new IOException("The download was cut off");
-                return out.toByteArray();
+        ByteArrayOutputStream out = new ByteArrayOutputStream(length);
+        total = transfer(address, start, start + length - 1, 0, out, listener);
+        return out.toByteArray();
+    }
+
+    static long transfer(String address, long from, long to, long done, OutputStream out, Listener listener)
+            throws IOException {
+        int failures = 0;
+        boolean waiting = false;
+        while (true) {
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) new URL(address).openConnection();
+                connection.setConnectTimeout(15000);
+                connection.setReadTimeout(30000);
+                connection.setRequestProperty("User-Agent", "StarModding");
+                connection.setRequestProperty("Accept-Encoding", "identity");
+                connection.setRequestProperty("Range", "bytes=" + (from + done) + "-" + (to < 0 ? "" : to));
+                int code = connection.getResponseCode();
+                String range = connection.getHeaderField("Content-Range");
+                long total = range == null ? -1 : Long.parseLong(range.substring(range.lastIndexOf('/') + 1));
+                if (code == 416 && to < 0 && done == total) return total;
+                if (code >= 400 && code < 500 && code != 408 && code != 429) {
+                    throw new Fatal("GitHub returned " + code);
+                }
+                if (code != 206 || total < 0) throw new IOException("GitHub returned " + code);
+                long expected = to < 0 ? total - from : to - from + 1;
+                try (InputStream in = connection.getInputStream()) {
+                    byte[] buffer = new byte[16384];
+                    int read;
+                    while (done < expected && (read = in.read(buffer)) != -1) {
+                        if (waiting) {
+                            waiting = false;
+                            listener.resumed();
+                        }
+                        try {
+                            out.write(buffer, 0, read);
+                        } catch (IOException e) {
+                            throw new Fatal("Could not save the download: " + e.getMessage());
+                        }
+                        done += read;
+                        failures = 0;
+                        if (listener != null) listener.progress(done, expected);
+                    }
+                }
+                if (done < expected) throw new IOException("The download was cut off");
+                return total;
+            } catch (Fatal e) {
+                throw e;
+            } catch (IOException e) {
+                failures++;
+                if (listener == null && failures >= 3) throw e;
+                if (listener != null) {
+                    waiting = true;
+                    listener.waiting();
+                }
+                try {
+                    Thread.sleep(Math.min(failures, 10) * 1000L);
+                } catch (InterruptedException stop) {
+                    throw new IOException("The download was stopped");
+                }
+            } finally {
+                if (connection != null) connection.disconnect();
             }
-        } finally {
-            connection.disconnect();
         }
     }
 }
