@@ -65,6 +65,7 @@ namespace StarModding
             AppDomain.CurrentDomain.FirstChanceException += Record;
             try
             {
+                AppContext.SetSwitch("System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization", false);
                 SelectPlatform();
                 var result = Test() + " (" + platform + ")";
                 LoadMods();
