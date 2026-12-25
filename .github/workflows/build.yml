@@ -38,7 +38,7 @@ jobs:
       - run: mkdir -p app/src/main/assets && cp managed/out/StarHost.dll managed/out/0Harmony.dll managed/out/StardewModdingAPI.dll managed/out/SMAPI.Toolkit.CoreInterfaces.dll managed/out/SMAPI.Toolkit.dll app/src/main/assets/
       - run: |
           mkdir -p app/src/main/assets/libs
-          for name in Newtonsoft.Json Newtonsoft.Json.Bson System.Net.Http.Formatting Pathoschild.Http.Client Markdig Mono.Cecil; do
+          for name in Newtonsoft.Json Newtonsoft.Json.Bson System.Net.Http.Formatting Pathoschild.Http.Client Markdig Mono.Cecil DeepCloner; do
             cp "managed/out/$name.dll" app/src/main/assets/libs/
           done
       - run: |
