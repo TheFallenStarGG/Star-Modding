@@ -110,6 +110,24 @@ namespace StardewModdingAPI
 
         public string ModID { get; }
 
+        internal static void Run(string name, string[] args)
+        {
+            if (!Commands.TryGetValue(name, out var command))
+            {
+                Log.Write((name == "help" ? "Commands: " : "Unknown command '" + name + "'. Commands: ") + string.Join(", ", Commands.Keys));
+                return;
+            }
+            try
+            {
+                Log.Write("> " + name + " " + string.Join(" ", args));
+                command(name, args);
+            }
+            catch (Exception e)
+            {
+                Log.Write("Command " + name + " failed: " + e);
+            }
+        }
+
         public ICommandHelper Add(string name, string documentation, Action<string, string[]> callback)
         {
             if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("A command needs a name");
