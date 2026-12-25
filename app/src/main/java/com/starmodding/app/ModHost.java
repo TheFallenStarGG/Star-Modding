@@ -20,7 +20,7 @@ final class ModHost {
 
     private static File extract(Context context, String name) throws IOException {
         File target = new File(context.getCodeCacheDir(), name);
-        try (InputStream in = context.getAssets().open(name)) {
+        try (InputStream in = Payload.open(context, name)) {
             Files.copy(in, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
         }
         return target;
@@ -59,13 +59,13 @@ final class ModHost {
         File shipped = new File(new File(context.getFilesDir(), "game"), game);
         File folder = new File(context.getCodeCacheDir(), "extra");
         folder.mkdirs();
-        String[] names = context.getAssets().list(source);
+        String[] names = Payload.list(context, source);
         if (names == null) return 0;
         int loaded = 0;
         for (String name : names) {
             if (new File(shipped, name).isFile()) continue;
             File target = new File(folder, name);
-            try (InputStream in = context.getAssets().open(source + "/" + name)) {
+            try (InputStream in = Payload.open(context, source + "/" + name)) {
                 Files.copy(in, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
             }
             run(target.getAbsolutePath());
