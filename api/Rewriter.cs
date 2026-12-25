@@ -42,7 +42,8 @@ namespace StardewModdingAPI.Framework.ModLoading
 
         private static readonly Dictionary<string, string> renamed = new Dictionary<string, string>
         {
-            ["StardewValley.Locations.BuildableGameLocation"] = "StardewValley.GameLocation"
+            ["StardewValley.Locations.BuildableGameLocation"] = "StardewValley.GameLocation",
+            ["StardewValley.Menus.ShopMenu/ShopTabClickableTextureComponent"] = "StardewValley.Menus.ClickableTextureComponent"
         };
 
         // PC methods where matching types alone would pass the wrong values: how many leading arguments to keep
@@ -128,7 +129,7 @@ namespace StardewModdingAPI.Framework.ModLoading
                         else if (instruction.Operand is FieldReference field)
                         {
                             var missed = new SortedSet<string>();
-                            changed += RewriteField(module, instruction, field, missed);
+                            changed += RewriteField(module, method.Body, instruction, field, missed);
                             if (missed.Count == 0) continue;
                             unresolved.UnionWith(missed);
                             Disable(module, method.Body, instruction, field);
@@ -165,7 +166,21 @@ namespace StardewModdingAPI.Framework.ModLoading
                     reference.Name = facade.Name;
                     continue;
                 }
-                if (reference.DeclaringType != null) continue;
+                if (reference.DeclaringType != null)
+                {
+                    var outside = reference.DeclaringType;
+                    while (outside.DeclaringType != null) outside = outside.DeclaringType;
+                    var unnested = renamed.TryGetValue(reference.FullName, out var other)
+                        ? Find(other)
+                        : Find(outside.Namespace + "." + reference.Name);
+                    if (unnested == null) continue;
+                    var replacement = module.ImportReference(unnested);
+                    reference.DeclaringType = null;
+                    reference.Namespace = replacement.Namespace;
+                    reference.Name = replacement.Name;
+                    reference.Scope = replacement.Scope;
+                    continue;
+                }
                 if (reference.Namespace == "Force.DeepCloner")
                 {
                     // built into the PC game, shipped separately with the loader
@@ -266,7 +281,9 @@ namespace StardewModdingAPI.Framework.ModLoading
             var name = declaring.GetElementType().FullName;
             var real = Find(name);
             if (real == null) return new[] { name };
-            return Chain(real).Select(type => (type.IsGenericType ? type.GetGenericTypeDefinition() : type).FullName.Replace('+', '/'));
+            return Chain(real).Concat(real.GetInterfaces())
+                .Select(type => (type.IsGenericType ? type.GetGenericTypeDefinition() : type).FullName?.Replace('+', '/'))
+                .Where(found => found != null);
         }
 
         private static bool Matches(IList<ParameterDefinition> own, IList<ParameterDefinition> wanted) =>
@@ -643,7 +660,7 @@ namespace StardewModdingAPI.Framework.ModLoading
             if (real == null) return false;
             IEnumerable<MethodBase> candidates = call.Name == ".ctor"
                 ? real.GetConstructors(Declared).Cast<MethodBase>()
-                : real.GetMethods(Declared).Where(method => method.Name == call.Name);
+                : Chain(real).SelectMany(type => type.GetMethods(Declared)).Where(method => method.Name == call.Name);
             int Leading(MethodBase method)
             {
                 var parameters = method.GetParameters();
@@ -709,7 +726,7 @@ namespace StardewModdingAPI.Framework.ModLoading
             return null;
         }
 
-        private static int RewriteField(ModuleDefinition module, Instruction instruction, FieldReference field, ISet<string> unresolved)
+        private static int RewriteField(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, FieldReference field, ISet<string> unresolved)
         {
             if (!IsGame(field.DeclaringType)) return 0;
             var real = Find(field.DeclaringType.GetElementType().FullName);
@@ -728,6 +745,31 @@ namespace StardewModdingAPI.Framework.ModLoading
                 {
                     instruction.Operand = module.ImportReference(existing);
                     return 1;
+                }
+                if (!(field.DeclaringType is GenericInstanceType) && !(field.FieldType is GenericInstanceType) && !field.FieldType.IsValueType)
+                {
+                    var asked = Find(field.FieldType.FullName);
+                    if (asked != null && !existing.FieldType.IsValueType)
+                    {
+                        var load = code == Code.Ldfld || code == Code.Ldsfld;
+                        var store = code == Code.Stfld || code == Code.Stsfld;
+                        // reading a narrower type than Android declares: check the object when it's read
+                        if (load && existing.FieldType.IsAssignableFrom(asked))
+                        {
+                            instruction.Operand = module.ImportReference(existing);
+                            foreach (var other in body.Instructions)
+                            {
+                                if (longBranches.TryGetValue(other.OpCode.Code, out var longer)) other.OpCode = longer;
+                            }
+                            body.GetILProcessor().InsertAfter(instruction, Instruction.Create(OpCodes.Isinst, field.FieldType));
+                            return 1;
+                        }
+                        if ((load && asked.IsAssignableFrom(existing.FieldType)) || (store && existing.FieldType.IsAssignableFrom(asked)))
+                        {
+                            instruction.Operand = module.ImportReference(existing);
+                            return 1;
+                        }
+                    }
                 }
                 unresolved.Add(field.FullName + " (is " + actual + " on Android)");
                 return 0;
