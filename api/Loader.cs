@@ -3,432 +3,518 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Text.Json;
-using System.Text.Json.Serialization;
-using HarmonyLib;
-using StardewModdingAPI.Events;
-using StardewModdingAPI.Framework;
-using StardewModdingAPI.Framework.Logging;
-using StardewModdingAPI.Framework.ModLoading;
-using StardewModdingAPI.Utilities;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
 
-namespace StardewModdingAPI
+namespace StardewModdingAPI.Framework.ModLoading
 {
-    internal static class Log
+    internal static class Rewriter
     {
-        internal static string Path;
-        private static readonly HashSet<string> seen = new HashSet<string>();
-        private static int lines;
-        internal static bool Verbose;
+        private const string Facades = "StardewModdingAPI.Framework.ModLoading.Rewriters.StardewValley_";
+        private const BindingFlags Declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
 
-        internal static void Write(string text)
+        private static readonly string[] GameAssemblies = { "StardewValley", "StardewValley.GameData", "xTile", "MonoGame.Framework" };
+        private static readonly Dictionary<string, List<TypeDefinition>> facades = new Dictionary<string, List<TypeDefinition>>();
+        private static readonly Dictionary<string, TypeDefinition> nested = new Dictionary<string, TypeDefinition>();
+        private static readonly Dictionary<string, Type> types = new Dictionary<string, Type>();
+        private static string host;
+        private static string game;
+
+        private static readonly Dictionary<string, string> targets = new Dictionary<string, string>
         {
-            if (lines++ >= 5000) return;
-            File.AppendAllText(Path, text.Substring(0, Math.Min(text.Length, 900)) + "\n");
-        }
+            ["ArgUtilityFacade"] = "StardewValley.ArgUtility",
+            ["ToolFactoryFacade"] = "StardewValley.ToolFactory",
+            ["ViewportExtensionsFacade"] = "StardewValley.ViewportExtensions",
+            ["WorldMapManagerFacade"] = "StardewValley.WorldMaps.WorldMapManager",
+            ["ImplicitConversionOperatorsFacade"] = "*Conversions",
+            ["NetLongFacade"] = "Netcode.NetLong"
+        };
 
-        internal static void Once(string text)
+        private static readonly Dictionary<string, string> conversions = new Dictionary<string, string>
         {
-            if (seen.Add(text)) Write(text);
-        }
-    }
+            ["Netcode.NetBool"] = "NetBool_ToBool",
+            ["Netcode.NetInt"] = "NetInt_ToInt",
+            ["Netcode.NetString"] = "NetString_ToString",
+            ["StardewValley.Network.NetDirection"] = "NetDirection_ToInt"
+        };
 
-    public static class Loader
-    {
-        private static string mods;
-
-        public static void Start(string folder)
+        private static readonly Dictionary<string, string> renamed = new Dictionary<string, string>
         {
-            Log.Path = Path.Combine(folder, "mods.txt");
-            File.WriteAllText(Log.Path, "Waiting for the game to load mods\n");
-            Log.Verbose = File.Exists(Path.Combine(folder, "verbose.txt"));
-            mods = File.ReadAllText(Path.Combine(folder, "mods-path.txt"));
-            AppDomain.CurrentDomain.AssemblyResolve += (sender, args) =>
+            ["StardewValley.Locations.BuildableGameLocation"] = "StardewValley.GameLocation"
+        };
+
+        private static readonly Dictionary<Code, OpCode> longBranches = new Dictionary<Code, OpCode>
+        {
+            [Code.Br_S] = OpCodes.Br,
+            [Code.Brfalse_S] = OpCodes.Brfalse,
+            [Code.Brtrue_S] = OpCodes.Brtrue,
+            [Code.Beq_S] = OpCodes.Beq,
+            [Code.Bge_S] = OpCodes.Bge,
+            [Code.Bgt_S] = OpCodes.Bgt,
+            [Code.Ble_S] = OpCodes.Ble,
+            [Code.Blt_S] = OpCodes.Blt,
+            [Code.Bne_Un_S] = OpCodes.Bne_Un,
+            [Code.Bge_Un_S] = OpCodes.Bge_Un,
+            [Code.Bgt_Un_S] = OpCodes.Bgt_Un,
+            [Code.Ble_Un_S] = OpCodes.Ble_Un,
+            [Code.Blt_Un_S] = OpCodes.Blt_Un,
+            [Code.Leave_S] = OpCodes.Leave
+        };
+
+        internal static void Start(string folder)
+        {
+            host = folder;
+            // the game's own assemblies are loaded from memory, so Cecil needs the unpacked copies
+            var gamePath = Path.Combine(folder, "game-path.txt");
+            if (File.Exists(gamePath)) game = File.ReadAllText(gamePath);
+            var module = ModuleDefinition.ReadModule(Path.Combine(folder, "StardewModdingAPI.dll"), new ReaderParameters { InMemory = true });
+            foreach (var type in module.Types.Where(type => type.Namespace.StartsWith(Facades) && type.Interfaces.Any(i => i.InterfaceType.Name == "IRewriteFacade")))
             {
-                var wanted = new AssemblyName(args.Name).Name;
-                // PC mods name the game assembly with a space, including inside attributes
-                if (wanted == "Stardew Valley") wanted = "StardewValley";
-                return AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(assembly => assembly.GetName().Name == wanted)
-                    ?? LoadBundled(wanted);
-            };
-            Game.Assembly = Assembly.Load("StardewValley");
-            Rewriter.Start(folder);
-            Hooks.Install(new Harmony("StarModding.Loader"));
-            CommandQueue.Watch(folder);
-        }
-
-        private static Assembly LoadBundled(string name)
-        {
-            if (mods == null || !Directory.Exists(mods)) return null;
-            var file = Directory.EnumerateFiles(mods, "*.dll", SearchOption.AllDirectories)
-                .FirstOrDefault(path => Path.GetFileNameWithoutExtension(path).Equals(name, StringComparison.OrdinalIgnoreCase));
-            return file == null ? null : LoadAssembly(file);
-        }
-
-        private static Assembly LoadAssembly(string file)
-        {
-            var name = AssemblyName.GetAssemblyName(file).Name;
-            var loaded = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(assembly => assembly.GetName().Name == name);
-            if (loaded != null) return loaded;
-            var bytes = File.ReadAllBytes(file);
-            return Assembly.Load(Rewriter.Rewrite(bytes, Path.GetDirectoryName(file), Path.GetFileName(file)));
-        }
-
-        internal static readonly List<ModInfo> Registry = new List<ModInfo>();
-        private static readonly Dictionary<Assembly, Mod> owners = new Dictionary<Assembly, Mod>();
-
-        internal static Mod OwnerOf(Assembly assembly) => owners.TryGetValue(assembly, out var mod) ? mod : null;
-
-        internal static ModInfo Find(string id)
-        {
-            return Registry.FirstOrDefault(info => string.Equals(info.Manifest.UniqueID, id, StringComparison.OrdinalIgnoreCase));
-        }
-
-        internal static void LoadMods()
-        {
-            Log.Write("Loading mods");
-            if (!Directory.Exists(mods)) return;
-            var found = new List<(string Folder, Manifest Manifest)>();
-            foreach (var folder in Directory.GetDirectories(mods).OrderBy(path => path))
-            {
-                try
-                {
-                    found.Add((folder, ReadManifest(folder)));
-                }
-                catch (Exception e)
-                {
-                    Log.Write(Path.GetFileName(folder) + " failed: " + e.Message);
-                }
+                var baseName = type.BaseType.GetElementType().FullName;
+                if (targets.TryGetValue(type.Name, out var target)) baseName = target;
+                if (!facades.TryGetValue(baseName, out var list)) facades[baseName] = list = new List<TypeDefinition>();
+                list.Add(type);
+                Nest(type, baseName);
             }
+        }
 
-            foreach (var entry in found.Where(entry => entry.Manifest.ContentPackFor != null))
+        private static void Nest(TypeDefinition facade, string original)
+        {
+            foreach (var child in facade.NestedTypes.Where(child => child.IsNestedPublic))
             {
-                Registry.Add(new ModInfo(entry.Manifest, null, new ContentPack(entry.Folder, entry.Manifest)));
+                var name = original + "/" + child.Name;
+                nested[name] = child;
+                facades[name] = new List<TypeDefinition> { child };
+                Nest(child, name);
             }
+        }
 
-            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            void Visit((string Folder, Manifest Manifest) entry)
+        internal static byte[] Rewrite(byte[] data, string folder, string label)
+        {
+            var resolver = new DefaultAssemblyResolver();
+            var folders = AppDomain.CurrentDomain.GetAssemblies()
+                .Where(assembly => !assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location))
+                .Select(assembly => Path.GetDirectoryName(assembly.Location))
+                .Concat(new[] { folder, host, game })
+                .Where(path => !string.IsNullOrEmpty(path))
+                .Distinct();
+            foreach (var path in folders) resolver.AddSearchDirectory(path);
+
+            using var input = new MemoryStream(data);
+            using var module = ModuleDefinition.ReadModule(input, new ReaderParameters { AssemblyResolver = resolver });
+            foreach (var reference in module.AssemblyReferences.Where(reference => reference.Name == "Stardew Valley"))
             {
-                if (!visited.Add(entry.Manifest.UniqueID ?? entry.Folder)) return;
-                foreach (var dependency in entry.Manifest.Dependencies)
+                reference.Name = "StardewValley";
+            }
+            MoveTypes(module);
+
+            var changed = 0;
+            var unresolved = new SortedSet<string>();
+            foreach (var type in module.GetTypes().ToList())
+            {
+                foreach (var method in type.Methods.Where(method => method.HasBody).ToList())
                 {
-                    foreach (var other in found.Where(other => other.Manifest.ContentPackFor == null && string.Equals(other.Manifest.UniqueID, dependency.UniqueID, StringComparison.OrdinalIgnoreCase)))
+                    foreach (var instruction in method.Body.Instructions.ToList())
                     {
-                        Visit(other);
+                        if (instruction.Operand is MethodReference call) changed += RewriteCall(module, method.Body, instruction, call, unresolved);
+                        else if (instruction.Operand is FieldReference field) changed += RewriteField(module, instruction, field, unresolved);
                     }
                 }
-                TryLoad(entry.Folder, entry.Manifest);
             }
 
-            foreach (var entry in found.Where(entry => entry.Manifest.ContentPackFor == null)) Visit(entry);
-
-            foreach (var pack in Registry.Where(info => info.Pack != null))
+            if (changed > 0) Log.Write(label + ": rewrote " + changed + " old references");
+            if (unresolved.Count > 0)
             {
-                var owner = Find(pack.Manifest.ContentPackFor.UniqueID);
-                Log.Write(pack.Manifest.Name + (owner == null
-                    ? " will do nothing: it needs " + pack.Manifest.ContentPackFor.UniqueID
-                    : " is available to " + owner.Manifest.Name));
+                Log.Write(label + ": " + unresolved.Count + " references have no replacement");
+                foreach (var name in unresolved.Take(8)) Log.Write("  " + name);
             }
+
+            using var output = new MemoryStream();
+            module.Write(output);
+            return output.ToArray();
         }
 
-        private static Manifest ReadManifest(string folder)
+        private static void MoveTypes(ModuleDefinition module)
         {
-            var file = Directory.GetFiles(folder)
-                .First(path => Path.GetFileName(path).Equals("manifest.json", StringComparison.OrdinalIgnoreCase));
-            return JsonSerializer.Deserialize<ManifestData>(File.ReadAllText(file), Json.Options).ToManifest();
-        }
-
-        private static void TryLoad(string folder, Manifest manifest)
-        {
-            try
+            foreach (var reference in module.GetTypeReferences().ToList().OrderBy(reference => reference.FullName.Count(c => c == '/')))
             {
-                Load(folder, manifest);
-            }
-            catch (ReflectionTypeLoadException e)
-            {
-                Log.Write(manifest.Name + " failed: " + e.LoaderExceptions.FirstOrDefault());
-            }
-            catch (Exception e)
-            {
-                Log.Write(manifest.Name + " failed: " + e);
-            }
-        }
-
-        private static void Load(string folder, Manifest manifest)
-        {
-            if (manifest.EntryDll == null)
-            {
-                Log.Write(manifest.Name + " skipped: its manifest has no EntryDll or ContentPackFor");
-                return;
-            }
-            foreach (var dependency in manifest.Dependencies.Where(dependency => dependency.IsRequired && Find(dependency.UniqueID) == null))
-            {
-                Log.Write(manifest.Name + " warning: required mod " + dependency.UniqueID + " is not loaded");
-            }
-            var types = LoadAssembly(Path.Combine(folder, manifest.EntryDll)).GetTypes();
-            var type = types.First(candidate => !candidate.IsAbstract && typeof(Mod).IsAssignableFrom(candidate));
-            var mod = (Mod)Activator.CreateInstance(type);
-            mod.ModManifest = manifest;
-            mod.Monitor = new Monitor(manifest.Name);
-            mod.Helper = new Helper(folder, manifest.UniqueID, Path.Combine(mods, "..", "Data"));
-            owners[type.Assembly] = mod;
-            mod.Entry(mod.Helper);
-            Registry.Add(new ModInfo(manifest, mod, null));
-            Log.Write(manifest.Name + " loaded");
-        }
-    }
-
-    internal class ManifestData
-    {
-        public string Name { get; set; }
-        public string Description { get; set; }
-        public string Author { get; set; }
-        public ISemanticVersion Version { get; set; }
-        public ISemanticVersion MinimumApiVersion { get; set; }
-        public ISemanticVersion MinimumGameVersion { get; set; }
-        public string UniqueID { get; set; }
-        public string EntryDll { get; set; }
-        public ContentPackForData ContentPackFor { get; set; }
-        public DependencyData[] Dependencies { get; set; }
-        public string[] UpdateKeys { get; set; }
-
-        [JsonExtensionData]
-        public Dictionary<string, object> ExtraFields { get; set; }
-
-        internal Manifest ToManifest()
-        {
-            return new Manifest
-            {
-                Name = Name,
-                Description = Description,
-                Author = Author,
-                Version = Version,
-                MinimumApiVersion = MinimumApiVersion,
-                MinimumGameVersion = MinimumGameVersion,
-                UniqueID = UniqueID,
-                EntryDll = EntryDll,
-                ContentPackFor = ContentPackFor,
-                Dependencies = Dependencies ?? Array.Empty<DependencyData>(),
-                UpdateKeys = UpdateKeys ?? Array.Empty<string>(),
-                ExtraFields = ExtraFields ?? new Dictionary<string, object>()
-            };
-        }
-    }
-
-    internal class ContentPackForData : IManifestContentPackFor
-    {
-        public string UniqueID { get; set; }
-        public ISemanticVersion MinimumVersion { get; set; }
-    }
-
-    internal class DependencyData : IManifestDependency
-    {
-        public string UniqueID { get; set; }
-        public ISemanticVersion MinimumVersion { get; set; }
-        public bool IsRequired { get; set; } = true;
-    }
-
-    internal class Manifest : IManifest
-    {
-        public string Name { get; set; }
-        public string Description { get; set; }
-        public string Author { get; set; }
-        public ISemanticVersion Version { get; set; }
-        public ISemanticVersion MinimumApiVersion { get; set; }
-        public ISemanticVersion MinimumGameVersion { get; set; }
-        public string UniqueID { get; set; }
-        public string EntryDll { get; set; }
-        public IManifestContentPackFor ContentPackFor { get; set; }
-        public IManifestDependency[] Dependencies { get; set; }
-        public string[] UpdateKeys { get; set; }
-        public IDictionary<string, object> ExtraFields { get; set; }
-    }
-
-    internal class ModInfo : IModInfo
-    {
-        internal Mod Mod { get; }
-        internal IContentPack Pack { get; }
-        public IManifest Manifest { get; }
-        public bool IsContentPack => Pack != null;
-
-        internal ModInfo(IManifest manifest, Mod mod, IContentPack pack)
-        {
-            Manifest = manifest;
-            Mod = mod;
-            Pack = pack;
-        }
-    }
-
-    internal class VersionConverter : JsonConverter<ISemanticVersion>
-    {
-        public override ISemanticVersion Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
-        {
-            if (reader.TokenType == JsonTokenType.String) return new SemanticVersion(reader.GetString());
-            using var document = JsonDocument.ParseValue(ref reader);
-            var fields = document.RootElement.EnumerateObject()
-                .ToDictionary(field => field.Name, field => field.Value, StringComparer.OrdinalIgnoreCase);
-            int Number(string name) => fields.TryGetValue(name, out var value) ? value.GetInt32() : 0;
-            var tag = fields.TryGetValue("PrereleaseTag", out var found) ? found.GetString() : null;
-            return new SemanticVersion(Number("MajorVersion"), Number("MinorVersion"), Number("PatchVersion"), tag);
-        }
-
-        public override void Write(Utf8JsonWriter writer, ISemanticVersion value, JsonSerializerOptions options)
-        {
-            writer.WriteStringValue(value.ToString());
-        }
-    }
-
-    internal static class Json
-    {
-        internal static readonly JsonSerializerOptions Options = new JsonSerializerOptions
-        {
-            PropertyNameCaseInsensitive = true,
-            AllowTrailingCommas = true,
-            ReadCommentHandling = JsonCommentHandling.Skip,
-            WriteIndented = true,
-            IncludeFields = true,
-            Converters = { new JsonStringEnumConverter(), new KeybindConverter(), new VersionConverter() }
-        };
-    }
-
-    internal class KeybindConverter : JsonConverter<KeybindList>
-    {
-        public override KeybindList Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
-        {
-            return KeybindList.Parse(reader.GetString());
-        }
-
-        public override void Write(Utf8JsonWriter writer, KeybindList value, JsonSerializerOptions options)
-        {
-            writer.WriteStringValue(value.ToString());
-        }
-    }
-
-    internal class Monitor : IMonitor
-    {
-        private readonly string name;
-
-        internal Monitor(string name)
-        {
-            this.name = name;
-        }
-
-        public bool IsVerbose => StardewModdingAPI.Log.Verbose;
-
-        public void Log(string message, LogLevel level = LogLevel.Trace)
-        {
-            if (level >= LogLevel.Info || IsVerbose) StardewModdingAPI.Log.Write("[" + name + "] " + message);
-        }
-
-        public void LogOnce(string message, LogLevel level = LogLevel.Trace)
-        {
-            if (level >= LogLevel.Info || IsVerbose) StardewModdingAPI.Log.Once("[" + name + "] " + message);
-        }
-
-        public void VerboseLog(string message)
-        {
-            if (IsVerbose) Log(message);
-        }
-
-        public void VerboseLog(ref VerboseLogStringHandler message)
-        {
-            if (IsVerbose) Log(message.ToString());
-        }
-    }
-
-    internal class Helper : IModHelper, IInputHelper, IModRegistry
-    {
-        internal Helper(string folder, string id, string dataRoot)
-        {
-            ModID = id;
-            DirectoryPath = folder;
-            Translation = new TranslationHelper(id, folder);
-            Data = new DataHelper(id, folder, Path.Combine(dataRoot, id));
-            Reflection = new ReflectionHelper(id);
-            ConsoleCommands = new CommandHelper(id);
-            ContentPacks = new ContentPackHelper(id);
-            GameContent = new GameContentHelper(id);
-            ModContent = new ModContentHelper(id, folder);
-            Multiplayer = new MultiplayerHelper(id);
-        }
-
-        public string ModID { get; }
-        public string DirectoryPath { get; }
-        public IModEvents Events => ModEvents.Shared;
-        public IInputHelper Input => this;
-        public ITranslationHelper Translation { get; }
-        public IDataHelper Data { get; }
-        public IModRegistry ModRegistry => this;
-        public IReflectionHelper Reflection { get; }
-        public ICommandHelper ConsoleCommands { get; }
-        public IContentPackHelper ContentPacks { get; }
-        public IGameContentHelper GameContent { get; }
-        public IModContentHelper ModContent { get; }
-        public IMultiplayerHelper Multiplayer { get; }
-
-        public TConfig ReadConfig<TConfig>() where TConfig : class, new()
-        {
-            var config = Data.ReadJsonFile<TConfig>("config.json");
-            if (config == null) WriteConfig(config = new TConfig());
-            return config;
-        }
-
-        public void WriteConfig<TConfig>(TConfig config) where TConfig : class, new()
-        {
-            Data.WriteJsonFile("config.json", config);
-        }
-
-        public IEnumerable<IModInfo> GetAll() => Loader.Registry.ToArray();
-        public IModInfo Get(string uniqueID) => Loader.Find(uniqueID);
-        public bool IsLoaded(string uniqueID) => Loader.Find(uniqueID) != null;
-
-        public object GetApi(string uniqueID)
-        {
-            var target = Loader.Find(uniqueID)?.Mod;
-            if (target == null) return null;
-            return target.GetApi(Loader.Find(ModID)) ?? target.GetApi();
-        }
-
-        public TInterface GetApi<TInterface>(string uniqueID) where TInterface : class
-        {
-            var api = GetApi(uniqueID);
-            if (api == null || api is TInterface) return (TInterface)api;
-            if (!typeof(TInterface).IsInterface) return null;
-            var proxy = DispatchProxy.Create<TInterface, ApiProxy>();
-            ((ApiProxy)(object)proxy).Target = api;
-            return proxy;
-        }
-
-        public bool IsDown(SButton button) => InputState.IsDown(button);
-        public SButtonState GetState(SButton button) => InputState.State(button);
-
-        public void Suppress(SButton button) => InputState.Suppress(button);
-
-        public void SuppressActiveKeybinds(KeybindList keybindList)
-        {
-            foreach (var keybind in keybindList.Keybinds)
-            {
-                var state = keybind.GetState();
-                if (state != SButtonState.Pressed && state != SButtonState.Held) continue;
-                foreach (var button in keybind.Buttons) InputState.Suppress(button);
+                if (reference.DeclaringType != null) reference.Name = reference.Name;
+                if (!IsGame(reference) || Find(reference.FullName) != null) continue;
+                if (nested.TryGetValue(reference.FullName, out var facade))
+                {
+                    var outer = module.ImportReference(facade.DeclaringType);
+                    reference.DeclaringType = outer;
+                    reference.Namespace = "";
+                    reference.Name = facade.Name;
+                    continue;
+                }
+                if (reference.DeclaringType != null) continue;
+                Type moved = null;
+                if (renamed.TryGetValue(reference.FullName, out var next))
+                {
+                    moved = Find(next);
+                }
+                else
+                {
+                    var matches = GameTypes().Where(type => !type.IsNested && type.Name == reference.Name).Take(2).ToList();
+                    if (matches.Count == 1) moved = matches[0];
+                }
+                if (moved == null) continue;
+                var imported = module.ImportReference(moved);
+                reference.Namespace = imported.Namespace;
+                reference.Name = imported.Name;
+                reference.Scope = imported.Scope;
             }
         }
 
-        public bool IsSuppressed(SButton button) => InputState.IsSuppressed(button);
-        public void Press(SButton button) => InputState.Press(button);
-        public void SuppressScrollWheel() => InputState.SuppressScrollWheel();
-        public ICursorPosition GetCursorPosition() => InputState.Cursor;
-
-        public IModInfo GetFromNamespacedId(string id, bool allowSubkey = false)
+        private static IEnumerable<Type> GameTypes()
         {
-            if (string.IsNullOrWhiteSpace(id)) return null;
-            var exact = Loader.Find(id);
-            if (exact != null || !allowSubkey) return exact;
-            return Loader.Registry
-                .Where(info => id.StartsWith(info.Manifest.UniqueID + "/", StringComparison.OrdinalIgnoreCase)
-                    || id.StartsWith(info.Manifest.UniqueID + "_", StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(info => info.Manifest.UniqueID.Length)
+            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies().Where(assembly => GameAssemblies.Contains(assembly.GetName().Name)))
+            {
+                Type[] found;
+                try
+                {
+                    found = assembly.GetTypes();
+                }
+                catch (ReflectionTypeLoadException error)
+                {
+                    found = error.Types.Where(type => type != null).ToArray();
+                }
+                foreach (var type in found) yield return type;
+            }
+        }
+
+        private static Type Find(string name)
+        {
+            if (types.TryGetValue(name, out var cached)) return cached;
+            var runtime = name.Replace('/', '+');
+            var found = AppDomain.CurrentDomain.GetAssemblies()
+                .Where(assembly => GameAssemblies.Contains(assembly.GetName().Name))
+                .Select(assembly => assembly.GetType(runtime))
+                .FirstOrDefault(type => type != null);
+            types[name] = found;
+            return found;
+        }
+
+        private static bool IsGame(TypeReference type) => type != null && !(type is ArrayType) && GameAssemblies.Contains(type.GetElementType().Scope?.Name);
+
+        private static string Sig(TypeReference type)
+        {
+            switch (type)
+            {
+                case GenericParameter parameter:
+                    return (parameter.Type == GenericParameterType.Method ? "!!" : "!") + parameter.Position;
+                case GenericInstanceType generic:
+                    return Sig(generic.ElementType) + "<" + string.Join(",", generic.GenericArguments.Select(Sig)) + ">";
+                case ByReferenceType reference:
+                    return Sig(reference.ElementType) + "&";
+                case ArrayType array:
+                    return Sig(array.ElementType) + "[" + new string(',', array.Rank - 1) + "]";
+                case RequiredModifierType required:
+                    return Sig(required.ElementType);
+                case OptionalModifierType optional:
+                    return Sig(optional.ElementType);
+                default:
+                    return type.FullName;
+            }
+        }
+
+        private static string Sig(Type type)
+        {
+            if (type.IsByRef) return Sig(type.GetElementType()) + "&";
+            if (type.IsArray) return Sig(type.GetElementType()) + "[" + new string(',', type.GetArrayRank() - 1) + "]";
+            if (type.IsGenericParameter) return (type.DeclaringMethod != null ? "!!" : "!") + type.GenericParameterPosition;
+            if (type.IsGenericType && !type.IsGenericTypeDefinition)
+            {
+                return type.GetGenericTypeDefinition().FullName.Replace('+', '/') + "<" + string.Join(",", type.GetGenericArguments().Select(Sig)) + ">";
+            }
+            return (type.FullName ?? type.Name).Replace('+', '/');
+        }
+
+        private static IEnumerable<Type> Chain(Type type)
+        {
+            for (; type != null; type = type.BaseType) yield return type;
+        }
+
+        private static IEnumerable<string> Names(TypeReference declaring)
+        {
+            var name = declaring.GetElementType().FullName;
+            var real = Find(name);
+            if (real == null) return new[] { name };
+            return Chain(real).Select(type => (type.IsGenericType ? type.GetGenericTypeDefinition() : type).FullName.Replace('+', '/'));
+        }
+
+        private static bool Matches(IList<ParameterDefinition> own, IList<ParameterDefinition> wanted) =>
+            own.Count == wanted.Count && !own.Where((p, i) => Sig(p.ParameterType) != Sig(wanted[i].ParameterType)).Any();
+
+        private static bool Exists(MethodReference call)
+        {
+            var real = Find(call.DeclaringType.GetElementType().FullName);
+            if (real == null) return false;
+            var wanted = call.GetElementMethod();
+            bool Same(MethodBase method)
+            {
+                var parameters = method.GetParameters();
+                return method.Name == wanted.Name
+                    && method.IsStatic != wanted.HasThis
+                    && parameters.Length == wanted.Parameters.Count
+                    && !parameters.Where((p, i) => Sig(p.ParameterType) != Sig(wanted.Parameters[i].ParameterType)).Any()
+                    && (!(method is MethodInfo info) || Sig(info.ReturnType) == Sig(wanted.ReturnType));
+            }
+            if (wanted.Name == ".ctor") return real.GetConstructors(Declared).Any(Same);
+            return Chain(real).Concat(real.GetInterfaces()).Any(type => type.GetMethods(Declared).Any(Same));
+        }
+
+        private static MethodDefinition FindFacade(Instruction instruction, MethodReference call)
+        {
+            var wanted = call.GetElementMethod();
+            if (wanted.Name == "op_Implicit" && wanted.Parameters.Count == 1
+                && conversions.TryGetValue(wanted.Parameters[0].ParameterType.FullName, out var conversion)
+                && facades.TryGetValue("*Conversions", out var converters))
+            {
+                return converters.SelectMany(type => type.Methods).FirstOrDefault(method => method.Name == conversion);
+            }
+            var constructor = wanted.Name == ".ctor";
+            if (constructor && instruction.OpCode != OpCodes.Newobj) return null;
+
+            foreach (var name in Names(wanted.DeclaringType))
+            {
+                if (!facades.TryGetValue(name, out var list)) continue;
+                foreach (var method in list.SelectMany(type => type.Methods).Where(method => method.IsPublic))
+                {
+                    if (((call as GenericInstanceMethod)?.GenericArguments.Count ?? 0) != method.GenericParameters.Count) continue;
+                    if (!Matches(method.Parameters, wanted.Parameters)) continue;
+                    if (constructor && method.Name == "Constructor" && Sig(method.ReturnType) == Sig(wanted.DeclaringType)) return method;
+                    if (method.Name == wanted.Name && method.IsStatic != wanted.HasThis && Sig(method.ReturnType) == Sig(wanted.ReturnType)) return method;
+                }
+            }
+            return null;
+        }
+
+        private static MethodReference Import(ModuleDefinition module, MethodDefinition target, MethodReference call)
+        {
+            MethodReference result = module.ImportReference(target);
+            if (target.DeclaringType.HasGenericParameters && call.DeclaringType is GenericInstanceType owner)
+            {
+                var instance = new GenericInstanceType(result.DeclaringType);
+                foreach (var argument in owner.GenericArguments) instance.GenericArguments.Add(argument);
+                var copy = new MethodReference(result.Name, result.ReturnType, instance) { HasThis = result.HasThis };
+                foreach (var parameter in result.Parameters) copy.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
+                result = copy;
+            }
+            if (call is GenericInstanceMethod generic)
+            {
+                var instance = new GenericInstanceMethod(result);
+                foreach (var argument in generic.GenericArguments) instance.GenericArguments.Add(argument);
+                result = instance;
+            }
+            return result;
+        }
+
+        private static int RewriteCall(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, MethodReference call, ISet<string> unresolved)
+        {
+            if (!IsGame(call.DeclaringType) || Exists(call)) return 0;
+
+            var target = FindFacade(instruction, call);
+            if (target != null)
+            {
+                var replacement = Import(module, target, call);
+                if (instruction.Previous != null && (instruction.Previous.OpCode == OpCodes.Constrained || instruction.Previous.OpCode == OpCodes.Tail))
+                {
+                    Clear(instruction.Previous);
+                }
+                if (instruction.OpCode == OpCodes.Ldvirtftn)
+                {
+                    if (instruction.Previous?.OpCode == OpCodes.Dup) Clear(instruction.Previous);
+                    instruction.OpCode = OpCodes.Ldftn;
+                }
+                else if (instruction.OpCode != OpCodes.Ldftn)
+                {
+                    instruction.OpCode = OpCodes.Call;
+                }
+                instruction.Operand = replacement;
+                return 1;
+            }
+
+            if (Fill(module, body, instruction, call)) return 1;
+            if (UseField(module, instruction, call)) return 1;
+            unresolved.Add(call.FullName);
+            return 0;
+        }
+
+        private static bool UseField(ModuleDefinition module, Instruction instruction, MethodReference call)
+        {
+            if (call is GenericInstanceMethod || call.DeclaringType is GenericInstanceType) return false;
+            if (instruction.OpCode != OpCodes.Call && instruction.OpCode != OpCodes.Callvirt) return false;
+            var prefix = instruction.Previous?.OpCode.Code;
+            if (prefix == Code.Constrained || prefix == Code.Tail) return false;
+            var get = call.Name.StartsWith("get_") && call.Parameters.Count == 0;
+            var set = call.Name.StartsWith("set_") && call.Parameters.Count == 1;
+            if (!get && !set) return false;
+            var real = Find(call.DeclaringType.FullName);
+            if (real == null || real.IsValueType) return false;
+            var field = Chain(real).Select(type => type.GetField(call.Name.Substring(4), Declared)).FirstOrDefault(found => found != null);
+            if (field == null || field.IsStatic == call.HasThis) return false;
+            if (Sig(field.FieldType) != Sig(get ? call.ReturnType : call.Parameters[0].ParameterType)) return false;
+            if (field.IsLiteral) return get && UseConstant(instruction, field);
+            instruction.OpCode = get ? (field.IsStatic ? OpCodes.Ldsfld : OpCodes.Ldfld) : (field.IsStatic ? OpCodes.Stsfld : OpCodes.Stfld);
+            instruction.Operand = module.ImportReference(field);
+            return true;
+        }
+
+        private static bool UseConstant(Instruction instruction, FieldInfo field)
+        {
+            var value = field.GetRawConstantValue();
+            var load = value == null ? Instruction.Create(OpCodes.Ldnull) : Constant(field.FieldType, value);
+            if (load == null) return false;
+            instruction.OpCode = load.OpCode;
+            instruction.Operand = load.Operand;
+            return true;
+        }
+
+        private static void Clear(Instruction instruction)
+        {
+            instruction.OpCode = OpCodes.Nop;
+            instruction.Operand = null;
+        }
+
+        private static bool Fill(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, MethodReference call)
+        {
+            if (call is GenericInstanceMethod || call.DeclaringType is GenericInstanceType) return false;
+            if (instruction.OpCode == OpCodes.Ldftn || instruction.OpCode == OpCodes.Ldvirtftn) return false;
+            var prefix = instruction.Previous?.OpCode.Code;
+            if (prefix == Code.Constrained || prefix == Code.Tail) return false;
+            var real = Find(call.DeclaringType.FullName);
+            if (real == null) return false;
+            var count = call.Parameters.Count;
+            IEnumerable<MethodBase> candidates = call.Name == ".ctor"
+                ? real.GetConstructors(Declared).Cast<MethodBase>()
+                : Chain(real).SelectMany(type => type.GetMethods(Declared)).Where(method => method.Name == call.Name && Sig(method.ReturnType) == Sig(call.ReturnType));
+            var best = candidates
+                .Where(method => !method.IsGenericMethod && method.IsStatic != call.HasThis)
+                .Where(method =>
+                {
+                    var parameters = method.GetParameters();
+                    return parameters.Length > count
+                        && !parameters.Take(count).Where((p, i) => Sig(p.ParameterType) != Sig(call.Parameters[i].ParameterType)).Any()
+                        && parameters.Skip(count).All(p => p.IsOptional);
+                })
+                .OrderBy(method => method.GetParameters().Length)
                 .FirstOrDefault();
+            if (best == null) return false;
+
+            foreach (var other in body.Instructions)
+            {
+                if (longBranches.TryGetValue(other.OpCode.Code, out var longer)) other.OpCode = longer;
+            }
+            var added = best.GetParameters().Skip(count).SelectMany(parameter => Default(module, body, parameter)).ToList();
+            var final = Instruction.Create(OpCodes.Nop);
+            final.OpCode = instruction.OpCode;
+            final.Operand = module.ImportReference(best);
+            added.Add(final);
+            instruction.OpCode = added[0].OpCode;
+            instruction.Operand = added[0].Operand;
+            var last = instruction;
+            var processor = body.GetILProcessor();
+            foreach (var next in added.Skip(1))
+            {
+                processor.InsertAfter(last, next);
+                last = next;
+            }
+            return true;
+        }
+
+        private static IEnumerable<Instruction> Default(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, ParameterInfo parameter)
+        {
+            var type = parameter.ParameterType;
+            var inner = Nullable.GetUnderlyingType(type);
+            var value = parameter.HasDefaultValue ? parameter.DefaultValue : null;
+            if (value != null && value != DBNull.Value && value != Type.Missing)
+            {
+                var load = Constant(inner ?? type, value);
+                if (load != null)
+                {
+                    yield return load;
+                    if (inner != null) yield return Instruction.Create(OpCodes.Newobj, module.ImportReference(type.GetConstructor(new[] { inner })));
+                    yield break;
+                }
+            }
+            if (!type.IsValueType)
+            {
+                yield return Instruction.Create(OpCodes.Ldnull);
+                yield break;
+            }
+            var reference = module.ImportReference(type);
+            var local = new VariableDefinition(reference);
+            body.Variables.Add(local);
+            body.InitLocals = true;
+            yield return Instruction.Create(OpCodes.Ldloca, local);
+            yield return Instruction.Create(OpCodes.Initobj, reference);
+            yield return Instruction.Create(OpCodes.Ldloc, local);
+        }
+
+        private static Instruction Constant(Type type, object value)
+        {
+            if (type == typeof(string)) return Instruction.Create(OpCodes.Ldstr, (string)value);
+            if (type == typeof(float)) return Instruction.Create(OpCodes.Ldc_R4, Convert.ToSingle(value));
+            if (type == typeof(double)) return Instruction.Create(OpCodes.Ldc_R8, Convert.ToDouble(value));
+            if (type == typeof(long)) return Instruction.Create(OpCodes.Ldc_I8, Convert.ToInt64(value));
+            if (type == typeof(ulong)) return Instruction.Create(OpCodes.Ldc_I8, unchecked((long)Convert.ToUInt64(value)));
+            if (type == typeof(uint)) return Instruction.Create(OpCodes.Ldc_I4, unchecked((int)Convert.ToUInt32(value)));
+            if (type.IsEnum || type.IsPrimitive) return Instruction.Create(OpCodes.Ldc_I4, Convert.ToInt32(value));
+            return null;
+        }
+
+        private static int RewriteField(ModuleDefinition module, Instruction instruction, FieldReference field, ISet<string> unresolved)
+        {
+            if (!IsGame(field.DeclaringType)) return 0;
+            var real = Find(field.DeclaringType.GetElementType().FullName);
+            var existing = real == null ? null : Chain(real).Select(type => type.GetField(field.Name, Declared)).FirstOrDefault(found => found != null);
+            var code = instruction.OpCode.Code;
+            if (existing != null)
+            {
+                // a field that is a constant on Android has no storage to load from
+                return existing.IsLiteral && code == Code.Ldsfld && UseConstant(instruction, existing) ? 1 : 0;
+            }
+
+            var read = code == Code.Ldfld || code == Code.Ldsfld;
+            var write = code == Code.Stfld || code == Code.Stsfld;
+            var isStatic = code == Code.Ldsfld || code == Code.Stsfld;
+            if (read || write)
+            {
+                var wanted = Sig(field.FieldType);
+                MethodReference accessor = null;
+                var virtualCall = false;
+                var property = real == null ? null : Chain(real)
+                    .Select(type => type.GetProperty(field.Name, Declared))
+                    .FirstOrDefault(found => found != null);
+                var method = read ? property?.GetGetMethod(true) : property?.GetSetMethod(true);
+                if (method != null && method.IsStatic == isStatic && (isStatic || !real.IsValueType) && Sig(property.PropertyType) == wanted && !(field.DeclaringType is GenericInstanceType))
+                {
+                    accessor = module.ImportReference(method);
+                    virtualCall = !isStatic;
+                }
+                else
+                {
+                    var name = (read ? "get_" : "set_") + field.Name;
+                    var target = Names(field.DeclaringType)
+                        .Where(facades.ContainsKey)
+                        .SelectMany(key => facades[key])
+                        .SelectMany(type => type.Methods)
+                        .FirstOrDefault(found => found.Name == name && found.IsStatic == isStatic
+                            && Sig(read ? found.ReturnType : found.Parameters[0].ParameterType) == wanted);
+                    if (target != null) accessor = module.ImportReference(target);
+                }
+                if (accessor != null)
+                {
+                    if (instruction.Previous?.OpCode == OpCodes.Volatile) Clear(instruction.Previous);
+                    instruction.OpCode = virtualCall ? OpCodes.Callvirt : OpCodes.Call;
+                    instruction.Operand = accessor;
+                    return 1;
+                }
+            }
+            unresolved.Add(field.FullName);
+            return 0;
         }
     }
 }
