@@ -1,3 +1,4 @@
+using System.Reflection;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -206,6 +207,41 @@ namespace StardewModdingAPI
             var pixels = new Color[texture.Width * texture.Height];
             texture.GetData(pixels);
             return pixels;
+        }
+
+        private static int Side(Texture2D texture, string name, int fallback)
+        {
+            var type = typeof(Texture2D);
+            var value = type.GetProperty(name, Members)?.GetValue(texture) ?? type.GetField(name, Members)?.GetValue(texture);
+            return value is int side && side > 0 ? side : fallback;
+        }
+
+        private const BindingFlags Members = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+        internal static Point StoredSize(Texture2D texture) => new Point(Side(texture, "ActualWidth", texture.Width), Side(texture, "ActualHeight", texture.Height));
+
+        internal static string Describe(Texture2D texture)
+        {
+            var values = new List<string> { "Width=" + texture.Width, "Height=" + texture.Height, "Format=" + texture.Format };
+            for (var type = texture.GetType(); type != null && type != typeof(object); type = type.BaseType)
+            {
+                foreach (var field in type.GetFields(Members | BindingFlags.DeclaredOnly))
+                {
+                    if (field.FieldType == typeof(int) || field.FieldType == typeof(Point) || field.FieldType == typeof(Rectangle))
+                    {
+                        values.Add(field.Name + "=" + field.GetValue(texture));
+                    }
+                }
+            }
+            return string.Join(", ", values);
+        }
+
+        internal static void CopyStored(Texture2D source, Texture2D target)
+        {
+            var size = StoredSize(source);
+            var pixels = new Color[size.X * size.Y];
+            source.GetData(pixels);
+            target.SetData(pixels);
         }
 
         internal static Texture2D Create(int width, int height) => new Texture2D(Device, width, height);
@@ -436,7 +472,6 @@ namespace StardewModdingAPI
 
         public TData Load<TData>(string relativePath) => Read<TData>(relativePath, true);
 
-        /// <summary>Load a copy which isn't shared with the mod, so other mods can safely edit it.</summary>
         internal TData LoadFresh<TData>(string relativePath) => Read<TData>(relativePath, false);
 
         private TData Read<TData>(string relativePath, bool shared)
