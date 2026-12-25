@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Lib.Harmony" Version="2.4.3" />
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="MonoGame.Framework.DesktopGL" Version="3.8.0.1641" ExcludeAssets="runtime" PrivateAssets="all" />
+    <ProjectReference Include="../toolkit/SMAPI.Toolkit.CoreInterfaces.csproj" />
+    <ProjectReference Include="../stubs/StardewValley.csproj" Private="false" />
+    <ProjectReference Include="../xtile-stubs/xTile.csproj" Private="false" />
+    <ProjectReference Include="../gamedata-stubs/StardewValley.GameData.csproj" Private="false" />
+  </ItemGroup>
+</Project>
