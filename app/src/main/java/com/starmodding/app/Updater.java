@@ -20,6 +20,9 @@ import android.provider.Settings;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -54,6 +57,7 @@ final class Updater {
                 if (confirm != null) activity.startActivity(confirm);
             } else if (status != PackageInstaller.STATUS_SUCCESS) {
                 String reason = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+                apk().delete();
                 require("The update was not installed" + (reason == null ? "." : ": " + reason));
             }
         }
@@ -94,7 +98,7 @@ final class Updater {
             boolean needed = outdated();
             if (needed) {
                 try {
-                    JSONObject manifest = manifest(archive());
+                    JSONObject manifest = manifest(archive(null));
                     if (!apkNeeded(manifest) && !Payload.differs(activity, manifest)) {
                         Payload.skip(activity, manifest);
                         needed = false;
@@ -172,14 +176,18 @@ final class Updater {
         AlertDialog progress = dialog;
         worker.execute(() -> {
             try {
-                Archive archive = archive();
+                String[] status = {"Checking what changed..."};
+                Archive archive = archive(listener(progress, status, false));
                 JSONObject manifest = manifest(archive);
                 if (apkNeeded(manifest)) {
                     ui(this::install);
                     return;
                 }
                 Payload.apply(activity, manifest, archive,
-                        (done, total) -> ui(() -> progress.setMessage("Downloading file " + (done + 1) + " of " + total)));
+                        (done, total) -> {
+                            status[0] = "Downloading file " + (done + 1) + " of " + total;
+                            ui(() -> progress.setMessage(status[0]));
+                        });
                 ui(this::restartPrompt);
             } catch (Exception e) {
                 ui(() -> require("Update failed: " + e.getMessage()));
@@ -203,8 +211,38 @@ final class Updater {
         return !BuildConfig.SHELL.equals(manifest.getString("shell"));
     }
 
-    private Archive archive() throws IOException {
-        return new Archive(downloads(saved.getInt("latest", 0)) + "files.zip");
+    private Archive archive(Archive.Listener listener) throws IOException {
+        return new Archive(downloads(saved.getInt("latest", 0)) + "files.zip", listener);
+    }
+
+    private Archive.Listener listener(AlertDialog progress, String[] status, boolean percent) {
+        return new Archive.Listener() {
+            private int shown = -1;
+
+            @Override
+            public void progress(long done, long total) {
+                if (!percent) return;
+                int value = (int) (done * 100 / total);
+                if (value == shown) return;
+                shown = value;
+                status[0] = value + "%";
+                ui(() -> progress.setMessage(status[0]));
+            }
+
+            @Override
+            public void waiting() {
+                ui(() -> progress.setMessage("Bad connection. Still trying, your progress is kept."));
+            }
+
+            @Override
+            public void resumed() {
+                ui(() -> progress.setMessage(status[0]));
+            }
+        };
+    }
+
+    private File apk() {
+        return new File(activity.getCacheDir(), "update-" + saved.getInt("latest", 0) + ".apk");
     }
 
     private JSONObject manifest(Archive archive) throws Exception {
@@ -244,35 +282,29 @@ final class Updater {
             PackageInstaller installer = activity.getPackageManager().getPackageInstaller();
             int id = -1;
             try {
-                String address = downloads(saved.getInt("latest", 0)) + ASSET;
+                File file = apk();
+                File[] cached = activity.getCacheDir().listFiles();
+                if (cached != null) {
+                    for (File other : cached) {
+                        if (other.getName().startsWith("update-") && !other.equals(file)) other.delete();
+                    }
+                }
+                try (OutputStream out = new FileOutputStream(file, true)) {
+                    Archive.transfer(downloads(saved.getInt("latest", 0)) + ASSET, 0, -1, file.length(), out,
+                            listener(progress, new String[]{"Starting..."}, true));
+                }
 
                 PackageInstaller.SessionParams params =
                         new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
                 params.setAppPackageName(activity.getPackageName());
                 id = installer.createSession(params);
                 try (PackageInstaller.Session session = installer.openSession(id)) {
-                    HttpURLConnection connection = open(address);
-                    long length = connection.getContentLengthLong();
-                    try (InputStream in = connection.getInputStream();
-                         OutputStream out = session.openWrite(ASSET, 0, length)) {
+                    try (InputStream in = new FileInputStream(file);
+                         OutputStream out = session.openWrite(ASSET, 0, file.length())) {
                         byte[] buffer = new byte[65536];
-                        long done = 0;
-                        int shown = -1;
                         int read;
-                        while ((read = in.read(buffer)) != -1) {
-                            out.write(buffer, 0, read);
-                            done += read;
-                            int percent = length > 0 ? (int) (done * 100 / length) : 0;
-                            if (percent != shown) {
-                                shown = percent;
-                                String text = percent + "%";
-                                ui(() -> progress.setMessage(text));
-                            }
-                        }
-                        if (length > 0 && done != length) throw new IOException("The download was cut off");
+                        while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
                         session.fsync(out);
-                    } finally {
-                        connection.disconnect();
                     }
                     int flags = PendingIntent.FLAG_UPDATE_CURRENT;
                     if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
@@ -291,19 +323,6 @@ final class Updater {
                 ui(() -> require("Download failed: " + e.getMessage()));
             }
         });
-    }
-
-    static HttpURLConnection open(String address) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
-        connection.setConnectTimeout(8000);
-        connection.setReadTimeout(20000);
-        connection.setRequestProperty("User-Agent", "StarModding");
-        if (connection.getResponseCode() != 200) {
-            int code = connection.getResponseCode();
-            connection.disconnect();
-            throw new IOException("GitHub returned " + code);
-        }
-        return connection;
     }
 
     private void ui(Runnable action) {
