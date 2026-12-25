@@ -53,6 +53,7 @@ namespace StardewValley.Buildings
 namespace StardewValley.Menus
 {
     public class IClickableMenu { }
+    public class MenuWithInventory : IClickableMenu { }
     public class BuffsDisplay { }
     public class CarpenterMenu { }
     public class DialogueBox { }
