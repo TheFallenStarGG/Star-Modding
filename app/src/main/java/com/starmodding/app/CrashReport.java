@@ -2,9 +2,11 @@ package com.starmodding.app;
 
 import android.app.ApplicationExitInfo;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,6 +32,26 @@ final class CrashReport {
             return describe(parse(bytes.toByteArray()));
         } catch (IOException | RuntimeException e) {
             return "Could not read crash details: " + e + "\n";
+        }
+    }
+
+    // ANR traces are plain text, unlike native tombstones
+    static String mainThread(ApplicationExitInfo exit) {
+        try (InputStream in = exit.getTraceInputStream()) {
+            if (in == null) return "Android kept no freeze details\n";
+            BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+            StringBuilder out = new StringBuilder();
+            int lines = 0;
+            String line;
+            while ((line = reader.readLine()) != null && lines < 60) {
+                if (lines == 0 && !line.startsWith("\"main\" ")) continue;
+                if (line.isEmpty()) break;
+                out.append(line).append('\n');
+                lines++;
+            }
+            return out.toString();
+        } catch (IOException | RuntimeException e) {
+            return "Could not read freeze details: " + e + "\n";
         }
     }
 
