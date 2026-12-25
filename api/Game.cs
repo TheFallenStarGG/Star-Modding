@@ -239,12 +239,14 @@ namespace StardewModdingAPI
             {
                 if (!Launched)
                 {
+                    if (Game.Read("player") == null) return;
                     Launched = true;
                     InstallDrawing(new Harmony("StarModding.Drawing"));
                     InstallSaving(new Harmony("StarModding.Saving"));
                     Try(ContentPipeline.Adopt, "existing content managers");
                     Try(StarModHooks.Install, "game hooks");
                     Try(GuardEarlyRandom, "early random seeds");
+                    Try(PcCodeView.Install, "PC code view");
                     Loader.LoadMods();
                     ContentPipeline.Active = true;
                     ModEvents.Shared.OnGameLaunched();
