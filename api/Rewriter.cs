@@ -18,6 +18,7 @@ namespace StardewModdingAPI.Framework.ModLoading
         private static readonly Dictionary<string, TypeDefinition> nested = new Dictionary<string, TypeDefinition>();
         private static readonly Dictionary<string, Type> types = new Dictionary<string, Type>();
         private static string host;
+        private static string game;
 
         private static readonly Dictionary<string, string> targets = new Dictionary<string, string>
         {
@@ -63,6 +64,9 @@ namespace StardewModdingAPI.Framework.ModLoading
         internal static void Start(string folder)
         {
             host = folder;
+            // the game's own assemblies are loaded from memory, so Cecil needs the unpacked copies
+            var gamePath = Path.Combine(folder, "game-path.txt");
+            if (File.Exists(gamePath)) game = File.ReadAllText(gamePath);
             var module = ModuleDefinition.ReadModule(Path.Combine(folder, "StardewModdingAPI.dll"), new ReaderParameters { InMemory = true });
             foreach (var type in module.Types.Where(type => type.Namespace.StartsWith(Facades) && type.Interfaces.Any(i => i.InterfaceType.Name == "IRewriteFacade")))
             {
@@ -91,7 +95,7 @@ namespace StardewModdingAPI.Framework.ModLoading
             var folders = AppDomain.CurrentDomain.GetAssemblies()
                 .Where(assembly => !assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location))
                 .Select(assembly => Path.GetDirectoryName(assembly.Location))
-                .Concat(new[] { folder, host })
+                .Concat(new[] { folder, host, game })
                 .Where(path => !string.IsNullOrEmpty(path))
                 .Distinct();
             foreach (var path in folders) resolver.AddSearchDirectory(path);
@@ -333,8 +337,39 @@ namespace StardewModdingAPI.Framework.ModLoading
             }
 
             if (Fill(module, body, instruction, call)) return 1;
+            if (UseField(module, instruction, call)) return 1;
             unresolved.Add(call.FullName);
             return 0;
+        }
+
+        private static bool UseField(ModuleDefinition module, Instruction instruction, MethodReference call)
+        {
+            if (call is GenericInstanceMethod || call.DeclaringType is GenericInstanceType) return false;
+            if (instruction.OpCode != OpCodes.Call && instruction.OpCode != OpCodes.Callvirt) return false;
+            var prefix = instruction.Previous?.OpCode.Code;
+            if (prefix == Code.Constrained || prefix == Code.Tail) return false;
+            var get = call.Name.StartsWith("get_") && call.Parameters.Count == 0;
+            var set = call.Name.StartsWith("set_") && call.Parameters.Count == 1;
+            if (!get && !set) return false;
+            var real = Find(call.DeclaringType.FullName);
+            if (real == null || real.IsValueType) return false;
+            var field = Chain(real).Select(type => type.GetField(call.Name.Substring(4), Declared)).FirstOrDefault(found => found != null);
+            if (field == null || field.IsStatic == call.HasThis) return false;
+            if (Sig(field.FieldType) != Sig(get ? call.ReturnType : call.Parameters[0].ParameterType)) return false;
+            if (field.IsLiteral) return get && UseConstant(instruction, field);
+            instruction.OpCode = get ? (field.IsStatic ? OpCodes.Ldsfld : OpCodes.Ldfld) : (field.IsStatic ? OpCodes.Stsfld : OpCodes.Stfld);
+            instruction.Operand = module.ImportReference(field);
+            return true;
+        }
+
+        private static bool UseConstant(Instruction instruction, FieldInfo field)
+        {
+            var value = field.GetRawConstantValue();
+            var load = value == null ? Instruction.Create(OpCodes.Ldnull) : Constant(field.FieldType, value);
+            if (load == null) return false;
+            instruction.OpCode = load.OpCode;
+            instruction.Operand = load.Operand;
+            return true;
         }
 
         private static void Clear(Instruction instruction)
@@ -434,9 +469,14 @@ namespace StardewModdingAPI.Framework.ModLoading
         {
             if (!IsGame(field.DeclaringType)) return 0;
             var real = Find(field.DeclaringType.GetElementType().FullName);
-            if (real != null && Chain(real).Any(type => type.GetField(field.Name, Declared) != null)) return 0;
-
+            var existing = real == null ? null : Chain(real).Select(type => type.GetField(field.Name, Declared)).FirstOrDefault(found => found != null);
             var code = instruction.OpCode.Code;
+            if (existing != null)
+            {
+                // a field that is a constant on Android has no storage to load from
+                return existing.IsLiteral && code == Code.Ldsfld && UseConstant(instruction, existing) ? 1 : 0;
+            }
+
             var read = code == Code.Ldfld || code == Code.Ldsfld;
             var write = code == Code.Stfld || code == Code.Stsfld;
             var isStatic = code == Code.Ldsfld || code == Code.Stsfld;
