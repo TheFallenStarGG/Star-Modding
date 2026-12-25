@@ -47,7 +47,7 @@ namespace StardewModdingAPI.Framework.ModLoading.Rewriters.StardewValley_1_6
         }
     }
 
-    public abstract class NetFieldBaseFacade<TValue, TSelf> : global::Netcode.NetFieldBase<TValue, TSelf> where TSelf : global::Netcode.NetFieldBase<TValue, TSelf>
+    public abstract class NetFieldBaseFacade<TValue, TSelf> : global::Netcode.NetFieldBase<TValue, TSelf>, IRewriteFacade where TSelf : global::Netcode.NetFieldBase<TValue, TSelf>
     {
         private NetFieldBaseFacade() { }
 
@@ -67,7 +67,7 @@ namespace StardewModdingAPI.Framework.ModLoading.Rewriters.StardewValley_1_6
         }
     }
 
-    public abstract class NetLongFacade : global::Netcode.NetFieldBase<long, global::Netcode.NetLong>
+    public abstract class NetLongFacade : global::Netcode.NetFieldBase<long, global::Netcode.NetLong>, IRewriteFacade
     {
         private NetLongFacade() { }
 
