@@ -12,7 +12,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.Iterator;
 import java.util.List;
@@ -96,27 +95,36 @@ final class ModInstaller {
         delete(staging);
     }
 
-    static String list(File mods) {
+    static final class Info {
+        File folder;
+        String name, version, author;
+        boolean enabled;
+    }
+
+    static List<Info> scan(File mods, boolean enabled) {
+        List<Info> found = new ArrayList<>();
         File[] folders = mods.listFiles(File::isDirectory);
-        if (folders == null || folders.length == 0) return "No mods added";
-        Arrays.sort(folders);
-        StringBuilder out = new StringBuilder("Mods:\n");
+        if (folders == null) return found;
         for (File folder : folders) {
-            String label = folder.getName();
+            Info info = new Info();
+            info.folder = folder;
+            info.name = folder.getName();
+            info.enabled = enabled;
             File[] files = folder.listFiles((dir, name) -> name.equalsIgnoreCase("manifest.json"));
             if (files != null && files.length > 0) {
                 try (InputStream in = new FileInputStream(files[0])) {
                     JSONObject json = parse(in);
                     String name = field(json, "Name");
-                    String version = field(json, "Version");
-                    if (name != null) label = name + (version == null ? "" : " " + version);
+                    if (name != null) info.name = name;
+                    info.version = field(json, "Version");
+                    info.author = field(json, "Author");
                 } catch (IOException | JSONException e) {
-                    label += " (unreadable manifest)";
+                    info.name += " (unreadable manifest)";
                 }
             }
-            out.append(label).append('\n');
+            found.add(info);
         }
-        return out.toString();
+        return found;
     }
 
     private static JSONObject parse(InputStream in) throws IOException, JSONException {
@@ -158,7 +166,7 @@ final class ModInstaller {
         }
     }
 
-    private static void delete(File file) {
+    static void delete(File file) {
         File[] children = file.listFiles();
         if (children != null) {
             for (File child : children) delete(child);
