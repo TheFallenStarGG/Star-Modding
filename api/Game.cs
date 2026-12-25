@@ -5,6 +5,7 @@ using System.Reflection;
 using HarmonyLib;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
+using Microsoft.Xna.Framework.Input.Touch;
 using StardewModdingAPI.Events;
 
 namespace StardewModdingAPI
@@ -115,6 +116,11 @@ namespace StardewModdingAPI
             {
                 Try(() => harmony.Patch(method, postfix: Hook(nameof(AfterSave))), "SaveGame.Save");
             }
+        }
+
+        private static void AfterTouchRead(object __instance, ref TouchCollection __result)
+        {
+            InputState.FilterTouches(__instance, ref __result);
         }
 
         private static void AfterSave(ref IEnumerator<int> __result)
@@ -243,6 +249,7 @@ namespace StardewModdingAPI
                     Launched = true;
                     InstallDrawing(new Harmony("StarModding.Drawing"));
                     InstallSaving(new Harmony("StarModding.Saving"));
+                    Try(() => InputState.InstallTouch(new Harmony("StarModding.Touch"), Hook(nameof(AfterTouchRead))), "touch input");
                     Try(ContentPipeline.Adopt, "existing content managers");
                     Try(StarModHooks.Install, "game hooks");
                     Try(GuardEarlyRandom, "early random seeds");
