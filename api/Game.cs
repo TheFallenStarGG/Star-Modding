@@ -252,6 +252,7 @@ namespace StardewModdingAPI
                     Try(() => InputState.InstallTouch(new Harmony("StarModding.Touch"), Hook(nameof(AfterTouchRead))), "touch input");
                     Try(ContentPipeline.Adopt, "existing content managers");
                     Try(StarModHooks.Install, "game hooks");
+                    Try(StarInputState.Install, "key presses from mods");
                     Try(GuardEarlyRandom, "early random seeds");
                     Try(PcCodeView.Install, "PC code view");
                     Loader.LoadMods();
