@@ -20,7 +20,6 @@ import android.provider.Settings;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -45,7 +44,6 @@ final class Updater {
     private boolean waitingForPermission;
     private boolean checking;
     private boolean checked;
-    private JSONObject pending;
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override
@@ -96,7 +94,7 @@ final class Updater {
             boolean needed = outdated();
             if (needed) {
                 try {
-                    JSONObject manifest = manifest();
+                    JSONObject manifest = manifest(archive());
                     if (!apkNeeded(manifest) && !Payload.differs(activity, manifest)) {
                         Payload.skip(activity, manifest);
                         needed = false;
@@ -174,12 +172,13 @@ final class Updater {
         AlertDialog progress = dialog;
         worker.execute(() -> {
             try {
-                pending = manifest();
-                if (apkNeeded(pending)) {
+                Archive archive = archive();
+                JSONObject manifest = manifest(archive);
+                if (apkNeeded(manifest)) {
                     ui(this::install);
                     return;
                 }
-                Payload.apply(activity, pending, downloads(pending.getInt("build")),
+                Payload.apply(activity, manifest, archive,
                         (done, total) -> ui(() -> progress.setMessage("Downloading file " + (done + 1) + " of " + total)));
                 ui(this::restartPrompt);
             } catch (Exception e) {
@@ -204,10 +203,14 @@ final class Updater {
         return !BuildConfig.SHELL.equals(manifest.getString("shell"));
     }
 
-    private JSONObject manifest() throws Exception {
+    private Archive archive() throws IOException {
+        return new Archive(downloads(saved.getInt("latest", 0)) + "files.zip");
+    }
+
+    private JSONObject manifest(Archive archive) throws Exception {
         int build = saved.getInt("latest", 0);
-        byte[] data = fetch(downloads(build) + "files.json");
-        byte[] signature = fetch(downloads(build) + "files.sig");
+        byte[] data = archive.read("files.json");
+        byte[] signature = archive.read("files.sig");
         PackageInfo info = activity.getPackageManager()
                 .getPackageInfo(activity.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
         X509Certificate certificate = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
@@ -301,19 +304,6 @@ final class Updater {
             throw new IOException("GitHub returned " + code);
         }
         return connection;
-    }
-
-    private static byte[] fetch(String address) throws IOException {
-        HttpURLConnection connection = open(address);
-        try (InputStream in = connection.getInputStream()) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
-            return out.toByteArray();
-        } finally {
-            connection.disconnect();
-        }
     }
 
     private void ui(Runnable action) {
