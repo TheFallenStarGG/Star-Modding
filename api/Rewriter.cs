@@ -49,6 +49,7 @@ namespace StardewModdingAPI.Framework.ModLoading
         private static readonly Dictionary<string, int> trimmed = new Dictionary<string, int>
         {
             ["StardewValley.Menus.IClickableMenu::drawToolTip/12"] = 11,
+            ["StardewValley.Menus.OptionsElement::draw/4"] = 3,
             ["StardewValley.Menus.ItemGrabMenu::.ctor/18"] = 16,
             ["StardewValley.Menus.MenuWithInventory::.ctor/8"] = 3
         };
@@ -132,11 +133,13 @@ namespace StardewModdingAPI.Framework.ModLoading
                 }
             }
 
+            AddBridges(module, label);
+
             if (changed > 0) Log.Write(label + ": rewrote " + changed + " old references");
             if (unresolved.Count > 0)
             {
                 Log.Write(label + ": " + unresolved.Count + " references have no replacement");
-                foreach (var name in unresolved.Take(8)) Log.Write("  " + name);
+                foreach (var name in unresolved.Take(60)) Log.Write("  " + name);
             }
 
             using var output = new MemoryStream();
@@ -301,7 +304,8 @@ namespace StardewModdingAPI.Framework.ModLoading
                 foreach (var method in list.SelectMany(type => type.Methods).Where(method => method.IsPublic))
                 {
                     if (((call as GenericInstanceMethod)?.GenericArguments.Count ?? 0) != method.GenericParameters.Count) continue;
-                    if (!Matches(method.Parameters, wanted.Parameters)) continue;
+                    var anyCue = method.Name == "AddCue" && wanted.Name == "AddCue" && method.Parameters.Count == 1 && wanted.Parameters.Count == 1;
+                    if (!anyCue && !Matches(method.Parameters, wanted.Parameters)) continue;
                     if (constructor && method.Name == "Constructor" && Sig(method.ReturnType) == Sig(wanted.DeclaringType)) return method;
                     if (method.Name == wanted.Name && method.IsStatic != wanted.HasThis && Sig(method.ReturnType) == Sig(wanted.ReturnType)) return method;
                 }
@@ -389,6 +393,96 @@ namespace StardewModdingAPI.Framework.ModLoading
             instruction.OpCode = load.OpCode;
             instruction.Operand = load.Operand;
             return true;
+        }
+
+        // A PC override whose signature differs on Android is never called by the game.
+        // Add an override with the Android signature that forwards to it.
+        private static void AddBridges(ModuleDefinition module, string label)
+        {
+            var count = 0;
+            foreach (var type in module.GetTypes().Where(type => type.IsClass && !type.HasGenericParameters).ToList())
+            {
+                var ancestors = new List<TypeDefinition>();
+                var parent = type.BaseType;
+                while (parent is TypeDefinition own && !own.HasGenericParameters)
+                {
+                    ancestors.Add(own);
+                    parent = own.BaseType;
+                }
+                if (parent == null || parent is GenericInstanceType || !IsGame(parent)) continue;
+                var real = Find(parent.FullName);
+                if (real == null) continue;
+                var inherited = Chain(real).SelectMany(t => t.GetMethods(Declared)).Where(method => method.IsVirtual && !method.IsGenericMethod).ToList();
+
+                foreach (var method in type.Methods.ToList())
+                {
+                    if (!method.IsVirtual || method.IsNewSlot || method.IsStatic || method.IsAbstract || method.HasGenericParameters || method.HasOverrides) continue;
+                    if (ancestors.Any(a => a.Methods.Any(other => other.Name == method.Name && SameParameters(other, method)))) continue;
+                    var named = inherited.Where(other => other.Name == method.Name).ToList();
+                    if (named.Any(other => Shared(method, other) == method.Parameters.Count && other.GetParameters().Length == method.Parameters.Count)) continue;
+
+                    var target = named
+                        .Where(other => !other.IsFinal && (other.IsPublic || other.IsFamily || other.IsFamilyOrAssembly))
+                        .Where(other => Sig(other.ReturnType) == Sig(method.ReturnType))
+                        .Where(other => other.GetParameters().Length != method.Parameters.Count
+                            && Shared(method, other) == Math.Min(method.Parameters.Count, other.GetParameters().Length))
+                        .OrderBy(other => Math.Abs(other.GetParameters().Length - method.Parameters.Count))
+                        .FirstOrDefault();
+                    if (target == null) continue;
+                    var wanted = target.GetParameters();
+                    if (type.Methods.Any(other => other.Name == method.Name && other.Parameters.Count == wanted.Length
+                        && Shared(other, target) == wanted.Length)) continue;
+
+                    Bridge(module, type, method, target);
+                    count++;
+                }
+            }
+            if (count > 0) Log.Write(label + ": connected " + count + " overrides to their Android signatures");
+        }
+
+        private static bool SameParameters(MethodDefinition a, MethodDefinition b) =>
+            a.Parameters.Count == b.Parameters.Count && !a.Parameters.Where((p, i) => Sig(p.ParameterType) != Sig(b.Parameters[i].ParameterType)).Any();
+
+        private static int Shared(MethodDefinition own, MethodInfo other)
+        {
+            var parameters = other.GetParameters();
+            var length = Math.Min(own.Parameters.Count, parameters.Length);
+            var same = 0;
+            while (same < length && Sig(own.Parameters[same].ParameterType) == Sig(parameters[same].ParameterType)) same++;
+            return same;
+        }
+
+        private static void Bridge(ModuleDefinition module, TypeDefinition type, MethodDefinition method, MethodInfo target)
+        {
+            var access = target.IsPublic ? Mono.Cecil.MethodAttributes.Public : Mono.Cecil.MethodAttributes.Family;
+            var bridge = new MethodDefinition(method.Name,
+                access | Mono.Cecil.MethodAttributes.Virtual | Mono.Cecil.MethodAttributes.HideBySig,
+                module.ImportReference(target.ReturnType));
+            foreach (var parameter in target.GetParameters()) bridge.Parameters.Add(new ParameterDefinition(module.ImportReference(parameter.ParameterType)));
+            type.Methods.Add(bridge);
+
+            var processor = bridge.Body.GetILProcessor();
+            processor.Append(Instruction.Create(OpCodes.Ldarg_0));
+            for (var i = 0; i < method.Parameters.Count; i++)
+            {
+                if (i < bridge.Parameters.Count)
+                {
+                    processor.Append(Instruction.Create(OpCodes.Ldarg, bridge.Parameters[i]));
+                    continue;
+                }
+                var missing = method.Parameters[i].ParameterType;
+                if (!missing.IsValueType)
+                {
+                    processor.Append(Instruction.Create(OpCodes.Ldnull));
+                    continue;
+                }
+                var local = new VariableDefinition(missing);
+                bridge.Body.Variables.Add(local);
+                bridge.Body.InitLocals = true;
+                processor.Append(Instruction.Create(OpCodes.Ldloc, local));
+            }
+            processor.Append(Instruction.Create(OpCodes.Callvirt, method));
+            processor.Append(Instruction.Create(OpCodes.Ret));
         }
 
         private static void Clear(Instruction instruction)
@@ -541,7 +635,19 @@ namespace StardewModdingAPI.Framework.ModLoading
             if (existing != null)
             {
                 // a field that is a constant on Android has no storage to load from
-                return existing.IsLiteral && code == Code.Ldsfld && UseConstant(instruction, existing) ? 1 : 0;
+                if (existing.IsLiteral) return code == Code.Ldsfld && UseConstant(instruction, existing) ? 1 : 0;
+                var expected = Sig(field.FieldType);
+                var actual = Sig(existing.FieldType);
+                if (expected == actual) return 0;
+                const string wider = "System.Collections.Generic.IList`1<";
+                if ((code == Code.Ldfld || code == Code.Ldsfld) && !(field.DeclaringType is GenericInstanceType)
+                    && expected.StartsWith(wider) && actual == "System.Collections.Generic.List`1<" + expected.Substring(wider.Length))
+                {
+                    instruction.Operand = module.ImportReference(existing);
+                    return 1;
+                }
+                unresolved.Add(field.FullName + " (is " + actual + " on Android)");
+                return 0;
             }
 
             var read = code == Code.Ldfld || code == Code.Ldsfld;
