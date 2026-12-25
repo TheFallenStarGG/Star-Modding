@@ -1,0 +1,480 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+namespace StardewModdingAPI.Framework.ModLoading
+{
+    internal static class Rewriter
+    {
+        private const string Facades = "StardewModdingAPI.Framework.ModLoading.Rewriters.StardewValley_";
+        private const BindingFlags Declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+        private static readonly string[] GameAssemblies = { "StardewValley", "StardewValley.GameData", "xTile", "MonoGame.Framework" };
+        private static readonly Dictionary<string, List<TypeDefinition>> facades = new Dictionary<string, List<TypeDefinition>>();
+        private static readonly Dictionary<string, TypeDefinition> nested = new Dictionary<string, TypeDefinition>();
+        private static readonly Dictionary<string, Type> types = new Dictionary<string, Type>();
+        private static string host;
+
+        private static readonly Dictionary<string, string> targets = new Dictionary<string, string>
+        {
+            ["ArgUtilityFacade"] = "StardewValley.ArgUtility",
+            ["ToolFactoryFacade"] = "StardewValley.ToolFactory",
+            ["ViewportExtensionsFacade"] = "StardewValley.ViewportExtensions",
+            ["WorldMapManagerFacade"] = "StardewValley.WorldMaps.WorldMapManager",
+            ["ImplicitConversionOperatorsFacade"] = "*Conversions",
+            ["NetLongFacade"] = "Netcode.NetLong"
+        };
+
+        private static readonly Dictionary<string, string> conversions = new Dictionary<string, string>
+        {
+            ["Netcode.NetBool"] = "NetBool_ToBool",
+            ["Netcode.NetInt"] = "NetInt_ToInt",
+            ["Netcode.NetString"] = "NetString_ToString",
+            ["StardewValley.Network.NetDirection"] = "NetDirection_ToInt"
+        };
+
+        private static readonly Dictionary<string, string> renamed = new Dictionary<string, string>
+        {
+            ["StardewValley.Locations.BuildableGameLocation"] = "StardewValley.GameLocation"
+        };
+
+        private static readonly Dictionary<Code, OpCode> longBranches = new Dictionary<Code, OpCode>
+        {
+            [Code.Br_S] = OpCodes.Br,
+            [Code.Brfalse_S] = OpCodes.Brfalse,
+            [Code.Brtrue_S] = OpCodes.Brtrue,
+            [Code.Beq_S] = OpCodes.Beq,
+            [Code.Bge_S] = OpCodes.Bge,
+            [Code.Bgt_S] = OpCodes.Bgt,
+            [Code.Ble_S] = OpCodes.Ble,
+            [Code.Blt_S] = OpCodes.Blt,
+            [Code.Bne_Un_S] = OpCodes.Bne_Un,
+            [Code.Bge_Un_S] = OpCodes.Bge_Un,
+            [Code.Bgt_Un_S] = OpCodes.Bgt_Un,
+            [Code.Ble_Un_S] = OpCodes.Ble_Un,
+            [Code.Blt_Un_S] = OpCodes.Blt_Un,
+            [Code.Leave_S] = OpCodes.Leave
+        };
+
+        internal static void Start(string folder)
+        {
+            host = folder;
+            var module = ModuleDefinition.ReadModule(Path.Combine(folder, "StardewModdingAPI.dll"), new ReaderParameters { InMemory = true });
+            foreach (var type in module.Types.Where(type => type.Namespace.StartsWith(Facades) && type.Interfaces.Any(i => i.InterfaceType.Name == "IRewriteFacade")))
+            {
+                var baseName = type.BaseType.GetElementType().FullName;
+                if (targets.TryGetValue(type.Name, out var target)) baseName = target;
+                if (!facades.TryGetValue(baseName, out var list)) facades[baseName] = list = new List<TypeDefinition>();
+                list.Add(type);
+                Nest(type, baseName);
+            }
+        }
+
+        private static void Nest(TypeDefinition facade, string original)
+        {
+            foreach (var child in facade.NestedTypes.Where(child => child.IsNestedPublic))
+            {
+                var name = original + "/" + child.Name;
+                nested[name] = child;
+                facades[name] = new List<TypeDefinition> { child };
+                Nest(child, name);
+            }
+        }
+
+        internal static byte[] Rewrite(byte[] data, string folder, string label)
+        {
+            var resolver = new DefaultAssemblyResolver();
+            var folders = AppDomain.CurrentDomain.GetAssemblies()
+                .Where(assembly => !assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location))
+                .Select(assembly => Path.GetDirectoryName(assembly.Location))
+                .Concat(new[] { folder, host })
+                .Where(path => !string.IsNullOrEmpty(path))
+                .Distinct();
+            foreach (var path in folders) resolver.AddSearchDirectory(path);
+
+            using var input = new MemoryStream(data);
+            using var module = ModuleDefinition.ReadModule(input, new ReaderParameters { AssemblyResolver = resolver });
+            foreach (var reference in module.AssemblyReferences.Where(reference => reference.Name == "Stardew Valley"))
+            {
+                reference.Name = "StardewValley";
+            }
+            MoveTypes(module);
+
+            var changed = 0;
+            var unresolved = new SortedSet<string>();
+            foreach (var type in module.GetTypes().ToList())
+            {
+                foreach (var method in type.Methods.Where(method => method.HasBody).ToList())
+                {
+                    foreach (var instruction in method.Body.Instructions.ToList())
+                    {
+                        if (instruction.Operand is MethodReference call) changed += RewriteCall(module, method.Body, instruction, call, unresolved);
+                        else if (instruction.Operand is FieldReference field) changed += RewriteField(module, instruction, field, unresolved);
+                    }
+                }
+            }
+
+            if (changed > 0) Log.Write(label + ": rewrote " + changed + " old references");
+            if (unresolved.Count > 0)
+            {
+                Log.Write(label + ": " + unresolved.Count + " references have no replacement");
+                foreach (var name in unresolved.Take(8)) Log.Write("  " + name);
+            }
+
+            using var output = new MemoryStream();
+            module.Write(output);
+            return output.ToArray();
+        }
+
+        private static void MoveTypes(ModuleDefinition module)
+        {
+            foreach (var reference in module.GetTypeReferences().ToList().OrderBy(reference => reference.FullName.Count(c => c == '/')))
+            {
+                if (reference.DeclaringType != null) reference.Name = reference.Name;
+                if (!IsGame(reference) || Find(reference.FullName) != null) continue;
+                if (nested.TryGetValue(reference.FullName, out var facade))
+                {
+                    var outer = module.ImportReference(facade.DeclaringType);
+                    reference.DeclaringType = outer;
+                    reference.Namespace = "";
+                    reference.Name = facade.Name;
+                    continue;
+                }
+                if (reference.DeclaringType != null) continue;
+                Type moved = null;
+                if (renamed.TryGetValue(reference.FullName, out var next))
+                {
+                    moved = Find(next);
+                }
+                else
+                {
+                    var matches = GameTypes().Where(type => !type.IsNested && type.Name == reference.Name).Take(2).ToList();
+                    if (matches.Count == 1) moved = matches[0];
+                }
+                if (moved == null) continue;
+                var imported = module.ImportReference(moved);
+                reference.Namespace = imported.Namespace;
+                reference.Name = imported.Name;
+                reference.Scope = imported.Scope;
+            }
+        }
+
+        private static IEnumerable<Type> GameTypes()
+        {
+            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies().Where(assembly => GameAssemblies.Contains(assembly.GetName().Name)))
+            {
+                Type[] found;
+                try
+                {
+                    found = assembly.GetTypes();
+                }
+                catch (ReflectionTypeLoadException error)
+                {
+                    found = error.Types.Where(type => type != null).ToArray();
+                }
+                foreach (var type in found) yield return type;
+            }
+        }
+
+        private static Type Find(string name)
+        {
+            if (types.TryGetValue(name, out var cached)) return cached;
+            var runtime = name.Replace('/', '+');
+            var found = AppDomain.CurrentDomain.GetAssemblies()
+                .Where(assembly => GameAssemblies.Contains(assembly.GetName().Name))
+                .Select(assembly => assembly.GetType(runtime))
+                .FirstOrDefault(type => type != null);
+            types[name] = found;
+            return found;
+        }
+
+        private static bool IsGame(TypeReference type) => type != null && !(type is ArrayType) && GameAssemblies.Contains(type.GetElementType().Scope?.Name);
+
+        private static string Sig(TypeReference type)
+        {
+            switch (type)
+            {
+                case GenericParameter parameter:
+                    return (parameter.Type == GenericParameterType.Method ? "!!" : "!") + parameter.Position;
+                case GenericInstanceType generic:
+                    return Sig(generic.ElementType) + "<" + string.Join(",", generic.GenericArguments.Select(Sig)) + ">";
+                case ByReferenceType reference:
+                    return Sig(reference.ElementType) + "&";
+                case ArrayType array:
+                    return Sig(array.ElementType) + "[" + new string(',', array.Rank - 1) + "]";
+                case RequiredModifierType required:
+                    return Sig(required.ElementType);
+                case OptionalModifierType optional:
+                    return Sig(optional.ElementType);
+                default:
+                    return type.FullName;
+            }
+        }
+
+        private static string Sig(Type type)
+        {
+            if (type.IsByRef) return Sig(type.GetElementType()) + "&";
+            if (type.IsArray) return Sig(type.GetElementType()) + "[" + new string(',', type.GetArrayRank() - 1) + "]";
+            if (type.IsGenericParameter) return (type.DeclaringMethod != null ? "!!" : "!") + type.GenericParameterPosition;
+            if (type.IsGenericType && !type.IsGenericTypeDefinition)
+            {
+                return type.GetGenericTypeDefinition().FullName.Replace('+', '/') + "<" + string.Join(",", type.GetGenericArguments().Select(Sig)) + ">";
+            }
+            return (type.FullName ?? type.Name).Replace('+', '/');
+        }
+
+        private static IEnumerable<Type> Chain(Type type)
+        {
+            for (; type != null; type = type.BaseType) yield return type;
+        }
+
+        private static IEnumerable<string> Names(TypeReference declaring)
+        {
+            var name = declaring.GetElementType().FullName;
+            var real = Find(name);
+            if (real == null) return new[] { name };
+            return Chain(real).Select(type => (type.IsGenericType ? type.GetGenericTypeDefinition() : type).FullName.Replace('+', '/'));
+        }
+
+        private static bool Matches(IList<ParameterDefinition> own, IList<ParameterDefinition> wanted) =>
+            own.Count == wanted.Count && !own.Where((p, i) => Sig(p.ParameterType) != Sig(wanted[i].ParameterType)).Any();
+
+        private static bool Exists(MethodReference call)
+        {
+            var real = Find(call.DeclaringType.GetElementType().FullName);
+            if (real == null) return false;
+            var wanted = call.GetElementMethod();
+            bool Same(MethodBase method)
+            {
+                var parameters = method.GetParameters();
+                return method.Name == wanted.Name
+                    && method.IsStatic != wanted.HasThis
+                    && parameters.Length == wanted.Parameters.Count
+                    && !parameters.Where((p, i) => Sig(p.ParameterType) != Sig(wanted.Parameters[i].ParameterType)).Any()
+                    && (!(method is MethodInfo info) || Sig(info.ReturnType) == Sig(wanted.ReturnType));
+            }
+            if (wanted.Name == ".ctor") return real.GetConstructors(Declared).Any(Same);
+            return Chain(real).Concat(real.GetInterfaces()).Any(type => type.GetMethods(Declared).Any(Same));
+        }
+
+        private static MethodDefinition FindFacade(Instruction instruction, MethodReference call)
+        {
+            var wanted = call.GetElementMethod();
+            if (wanted.Name == "op_Implicit" && wanted.Parameters.Count == 1
+                && conversions.TryGetValue(wanted.Parameters[0].ParameterType.FullName, out var conversion)
+                && facades.TryGetValue("*Conversions", out var converters))
+            {
+                return converters.SelectMany(type => type.Methods).FirstOrDefault(method => method.Name == conversion);
+            }
+            var constructor = wanted.Name == ".ctor";
+            if (constructor && instruction.OpCode != OpCodes.Newobj) return null;
+
+            foreach (var name in Names(wanted.DeclaringType))
+            {
+                if (!facades.TryGetValue(name, out var list)) continue;
+                foreach (var method in list.SelectMany(type => type.Methods).Where(method => method.IsPublic))
+                {
+                    if (((call as GenericInstanceMethod)?.GenericArguments.Count ?? 0) != method.GenericParameters.Count) continue;
+                    if (!Matches(method.Parameters, wanted.Parameters)) continue;
+                    if (constructor && method.Name == "Constructor" && Sig(method.ReturnType) == Sig(wanted.DeclaringType)) return method;
+                    if (method.Name == wanted.Name && method.IsStatic != wanted.HasThis && Sig(method.ReturnType) == Sig(wanted.ReturnType)) return method;
+                }
+            }
+            return null;
+        }
+
+        private static MethodReference Import(ModuleDefinition module, MethodDefinition target, MethodReference call)
+        {
+            MethodReference result = module.ImportReference(target);
+            if (target.DeclaringType.HasGenericParameters && call.DeclaringType is GenericInstanceType owner)
+            {
+                var instance = new GenericInstanceType(result.DeclaringType);
+                foreach (var argument in owner.GenericArguments) instance.GenericArguments.Add(argument);
+                var copy = new MethodReference(result.Name, result.ReturnType, instance) { HasThis = result.HasThis };
+                foreach (var parameter in result.Parameters) copy.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
+                result = copy;
+            }
+            if (call is GenericInstanceMethod generic)
+            {
+                var instance = new GenericInstanceMethod(result);
+                foreach (var argument in generic.GenericArguments) instance.GenericArguments.Add(argument);
+                result = instance;
+            }
+            return result;
+        }
+
+        private static int RewriteCall(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, MethodReference call, ISet<string> unresolved)
+        {
+            if (!IsGame(call.DeclaringType) || Exists(call)) return 0;
+
+            var target = FindFacade(instruction, call);
+            if (target != null)
+            {
+                var replacement = Import(module, target, call);
+                if (instruction.Previous != null && (instruction.Previous.OpCode == OpCodes.Constrained || instruction.Previous.OpCode == OpCodes.Tail))
+                {
+                    Clear(instruction.Previous);
+                }
+                if (instruction.OpCode == OpCodes.Ldvirtftn)
+                {
+                    if (instruction.Previous?.OpCode == OpCodes.Dup) Clear(instruction.Previous);
+                    instruction.OpCode = OpCodes.Ldftn;
+                }
+                else if (instruction.OpCode != OpCodes.Ldftn)
+                {
+                    instruction.OpCode = OpCodes.Call;
+                }
+                instruction.Operand = replacement;
+                return 1;
+            }
+
+            if (Fill(module, body, instruction, call)) return 1;
+            unresolved.Add(call.FullName);
+            return 0;
+        }
+
+        private static void Clear(Instruction instruction)
+        {
+            instruction.OpCode = OpCodes.Nop;
+            instruction.Operand = null;
+        }
+
+        private static bool Fill(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, Instruction instruction, MethodReference call)
+        {
+            if (call is GenericInstanceMethod || call.DeclaringType is GenericInstanceType) return false;
+            if (instruction.OpCode == OpCodes.Ldftn || instruction.OpCode == OpCodes.Ldvirtftn) return false;
+            var prefix = instruction.Previous?.OpCode.Code;
+            if (prefix == Code.Constrained || prefix == Code.Tail) return false;
+            var real = Find(call.DeclaringType.FullName);
+            if (real == null) return false;
+            var count = call.Parameters.Count;
+            IEnumerable<MethodBase> candidates = call.Name == ".ctor"
+                ? real.GetConstructors(Declared).Cast<MethodBase>()
+                : Chain(real).SelectMany(type => type.GetMethods(Declared)).Where(method => method.Name == call.Name && Sig(method.ReturnType) == Sig(call.ReturnType));
+            var best = candidates
+                .Where(method => !method.IsGenericMethod && method.IsStatic != call.HasThis)
+                .Where(method =>
+                {
+                    var parameters = method.GetParameters();
+                    return parameters.Length > count
+                        && !parameters.Take(count).Where((p, i) => Sig(p.ParameterType) != Sig(call.Parameters[i].ParameterType)).Any()
+                        && parameters.Skip(count).All(p => p.IsOptional);
+                })
+                .OrderBy(method => method.GetParameters().Length)
+                .FirstOrDefault();
+            if (best == null) return false;
+
+            foreach (var other in body.Instructions)
+            {
+                if (longBranches.TryGetValue(other.OpCode.Code, out var longer)) other.OpCode = longer;
+            }
+            var added = best.GetParameters().Skip(count).SelectMany(parameter => Default(module, body, parameter)).ToList();
+            var final = Instruction.Create(OpCodes.Nop);
+            final.OpCode = instruction.OpCode;
+            final.Operand = module.ImportReference(best);
+            added.Add(final);
+            instruction.OpCode = added[0].OpCode;
+            instruction.Operand = added[0].Operand;
+            var last = instruction;
+            var processor = body.GetILProcessor();
+            foreach (var next in added.Skip(1))
+            {
+                processor.InsertAfter(last, next);
+                last = next;
+            }
+            return true;
+        }
+
+        private static IEnumerable<Instruction> Default(ModuleDefinition module, Mono.Cecil.Cil.MethodBody body, ParameterInfo parameter)
+        {
+            var type = parameter.ParameterType;
+            var inner = Nullable.GetUnderlyingType(type);
+            var value = parameter.HasDefaultValue ? parameter.DefaultValue : null;
+            if (value != null && value != DBNull.Value && value != Type.Missing)
+            {
+                var load = Constant(inner ?? type, value);
+                if (load != null)
+                {
+                    yield return load;
+                    if (inner != null) yield return Instruction.Create(OpCodes.Newobj, module.ImportReference(type.GetConstructor(new[] { inner })));
+                    yield break;
+                }
+            }
+            if (!type.IsValueType)
+            {
+                yield return Instruction.Create(OpCodes.Ldnull);
+                yield break;
+            }
+            var reference = module.ImportReference(type);
+            var local = new VariableDefinition(reference);
+            body.Variables.Add(local);
+            body.InitLocals = true;
+            yield return Instruction.Create(OpCodes.Ldloca, local);
+            yield return Instruction.Create(OpCodes.Initobj, reference);
+            yield return Instruction.Create(OpCodes.Ldloc, local);
+        }
+
+        private static Instruction Constant(Type type, object value)
+        {
+            if (type == typeof(string)) return Instruction.Create(OpCodes.Ldstr, (string)value);
+            if (type == typeof(float)) return Instruction.Create(OpCodes.Ldc_R4, Convert.ToSingle(value));
+            if (type == typeof(double)) return Instruction.Create(OpCodes.Ldc_R8, Convert.ToDouble(value));
+            if (type == typeof(long)) return Instruction.Create(OpCodes.Ldc_I8, Convert.ToInt64(value));
+            if (type == typeof(ulong)) return Instruction.Create(OpCodes.Ldc_I8, unchecked((long)Convert.ToUInt64(value)));
+            if (type == typeof(uint)) return Instruction.Create(OpCodes.Ldc_I4, unchecked((int)Convert.ToUInt32(value)));
+            if (type.IsEnum || type.IsPrimitive) return Instruction.Create(OpCodes.Ldc_I4, Convert.ToInt32(value));
+            return null;
+        }
+
+        private static int RewriteField(ModuleDefinition module, Instruction instruction, FieldReference field, ISet<string> unresolved)
+        {
+            if (!IsGame(field.DeclaringType)) return 0;
+            var real = Find(field.DeclaringType.GetElementType().FullName);
+            if (real != null && Chain(real).Any(type => type.GetField(field.Name, Declared) != null)) return 0;
+
+            var code = instruction.OpCode.Code;
+            var read = code == Code.Ldfld || code == Code.Ldsfld;
+            var write = code == Code.Stfld || code == Code.Stsfld;
+            var isStatic = code == Code.Ldsfld || code == Code.Stsfld;
+            if (read || write)
+            {
+                var wanted = Sig(field.FieldType);
+                MethodReference accessor = null;
+                var virtualCall = false;
+                var property = real == null ? null : Chain(real)
+                    .Select(type => type.GetProperty(field.Name, Declared))
+                    .FirstOrDefault(found => found != null);
+                var method = read ? property?.GetGetMethod(true) : property?.GetSetMethod(true);
+                if (method != null && method.IsStatic == isStatic && (isStatic || !real.IsValueType) && Sig(property.PropertyType) == wanted && !(field.DeclaringType is GenericInstanceType))
+                {
+                    accessor = module.ImportReference(method);
+                    virtualCall = !isStatic;
+                }
+                else
+                {
+                    var name = (read ? "get_" : "set_") + field.Name;
+                    var target = Names(field.DeclaringType)
+                        .Where(facades.ContainsKey)
+                        .SelectMany(key => facades[key])
+                        .SelectMany(type => type.Methods)
+                        .FirstOrDefault(found => found.Name == name && found.IsStatic == isStatic
+                            && Sig(read ? found.ReturnType : found.Parameters[0].ParameterType) == wanted);
+                    if (target != null) accessor = module.ImportReference(target);
+                }
+                if (accessor != null)
+                {
+                    if (instruction.Previous?.OpCode == OpCodes.Volatile) Clear(instruction.Previous);
+                    instruction.OpCode = virtualCall ? OpCodes.Callvirt : OpCodes.Call;
+                    instruction.Operand = accessor;
+                    return 1;
+                }
+            }
+            unresolved.Add(field.FullName);
+            return 0;
+        }
+    }
+}
