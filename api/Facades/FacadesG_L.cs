@@ -469,7 +469,7 @@ namespace StardewModdingAPI.Framework.ModLoading.Rewriters.StardewValley_1_6
         }
     }
 
-    public class ImplicitConversionOperatorsFacade
+    public class ImplicitConversionOperatorsFacade : IRewriteFacade
     {
         private ImplicitConversionOperatorsFacade() { }
 
