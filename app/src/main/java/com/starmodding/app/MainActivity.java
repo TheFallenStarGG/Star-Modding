@@ -59,6 +59,7 @@ public class MainActivity extends Activity {
     private TextView resultText;
     private TextView crashText;
     private String game;
+    private Updater updater;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -148,6 +149,9 @@ public class MainActivity extends Activity {
 
         fillSpinner(spinner);
         showMods();
+
+        updater = new Updater(this);
+        updater.start();
     }
 
     private int dp(int value) {
@@ -270,6 +274,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        updater.resume();
         long played = getPreferences(MODE_PRIVATE).getLong("played", 0);
         StringBuilder out = new StringBuilder();
         boolean crashed = false;
@@ -340,7 +345,6 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Select the game first", Toast.LENGTH_SHORT).show();
             return;
         }
-        // queued behind unpacking, which runs on the same worker
         worker.execute(() -> {
             String message = "Saved to Download/StarModding";
             try {
@@ -496,6 +500,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         worker.shutdown();
+        updater.destroy();
         super.onDestroy();
     }
 }
