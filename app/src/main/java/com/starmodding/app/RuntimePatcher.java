@@ -58,10 +58,10 @@ final class RuntimePatcher {
         File folder = new File(context.getCodeCacheDir(), "runtime");
         File target = new File(folder, BLOB);
         long newest = Math.max(new File(game.sourceDir).lastModified(),
-                new File(context.getApplicationInfo().sourceDir).lastModified());
+                Math.max(new File(context.getApplicationInfo().sourceDir).lastModified(), Payload.stamp(context)));
         if (target.isFile() && target.lastModified() > newest) return folder.getPath();
 
-        String[] names = context.getAssets().list("runtime");
+        String[] names = Payload.list(context, "runtime");
         if (names == null || names.length == 0) throw new IOException("Runtime files are missing from Star Modding");
         File[] libraries = new File(game.nativeLibraryDir).listFiles();
         if (libraries == null) throw new IOException("Could not read the game's libraries");
@@ -112,7 +112,7 @@ final class RuntimePatcher {
             if (!name.endsWith(".dll")) name += ".dll";
             if (!full.contains(name)) continue;
             byte[] data;
-            try (InputStream in = context.getAssets().open("runtime/" + name)) {
+            try (InputStream in = Payload.open(context, "runtime/" + name)) {
                 data = readAll(in);
             }
             offsets[i] = out.size() - store;
