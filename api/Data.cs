@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -56,66 +57,75 @@ namespace StardewModdingAPI
         }
     }
 
-    internal class DataHelper : IDataHelper
+    namespace Framework.ModHelpers
     {
-        private readonly string id;
-        private readonly string folder;
-        private readonly string global;
-        private readonly JsonAccess JsonHelper = new JsonAccess();
-
-        private sealed class JsonAccess
+        internal class DataHelper : IDataHelper
         {
-            public Newtonsoft.Json.JsonSerializerSettings JsonSettings => ModJson.Settings;
-        }
+            private readonly string id;
+            private readonly string folder;
+            private readonly string global;
+            private readonly object JsonHelper = CreateJsonHelper();
 
-        internal DataHelper(string id, string folder, string global)
-        {
-            this.id = id;
-            this.folder = folder;
-            this.global = global;
-        }
+            private static object CreateJsonHelper()
+            {
+                var type = Type.GetType("StardewModdingAPI.Toolkit.Serialization.JsonHelper, SMAPI.Toolkit");
+                if (type == null) return null;
+                var helper = Activator.CreateInstance(type);
+                var settings = (Newtonsoft.Json.JsonSerializerSettings)type.GetProperty("JsonSettings").GetValue(helper);
+                foreach (var converter in ModJson.Settings.Converters.Reverse())
+                    settings.Converters.Insert(0, converter);
+                return helper;
+            }
 
-        public TModel ReadJsonFile<TModel>(string path) where TModel : class
-        {
-            return JsonFiles.Read<TModel>(JsonFiles.Resolve(folder, path));
-        }
+            internal DataHelper(string id, string folder, string global)
+            {
+                this.id = id;
+                this.folder = folder;
+                this.global = global;
+            }
 
-        public void WriteJsonFile<TModel>(string path, TModel data) where TModel : class
-        {
-            JsonFiles.Write(JsonFiles.Resolve(folder, path), data);
-        }
+            public TModel ReadJsonFile<TModel>(string path) where TModel : class
+            {
+                return JsonFiles.Read<TModel>(JsonFiles.Resolve(folder, path));
+            }
 
-        public TModel ReadGlobalData<TModel>(string key) where TModel : class
-        {
-            return JsonFiles.Read<TModel>(JsonFiles.Resolve(global, key + ".json"));
-        }
+            public void WriteJsonFile<TModel>(string path, TModel data) where TModel : class
+            {
+                JsonFiles.Write(JsonFiles.Resolve(folder, path), data);
+            }
 
-        public void WriteGlobalData<TModel>(string key, TModel data) where TModel : class
-        {
-            JsonFiles.Write(JsonFiles.Resolve(global, key + ".json"), data);
-        }
+            public TModel ReadGlobalData<TModel>(string key) where TModel : class
+            {
+                return JsonFiles.Read<TModel>(JsonFiles.Resolve(global, key + ".json"));
+            }
 
-        private IDictionary<string, string> SaveData()
-        {
-            if (!Context.IsWorldReady) throw new InvalidOperationException("Save data is only available while a save is loaded");
-            if (!Context.IsMainPlayer) throw new InvalidOperationException("Save data is only available to the main player");
-            return (IDictionary<string, string>)Game.Read("CustomData");
-        }
+            public void WriteGlobalData<TModel>(string key, TModel data) where TModel : class
+            {
+                JsonFiles.Write(JsonFiles.Resolve(global, key + ".json"), data);
+            }
 
-        private string SaveKey(string key) => ("smapi/mod-data/" + id + "/" + key).ToLowerInvariant();
+            private IDictionary<string, string> SaveData()
+            {
+                if (!Context.IsWorldReady) throw new InvalidOperationException("Save data is only available while a save is loaded");
+                if (!Context.IsMainPlayer) throw new InvalidOperationException("Save data is only available to the main player");
+                return (IDictionary<string, string>)Game.Read("CustomData");
+            }
 
-        public TModel ReadSaveData<TModel>(string key) where TModel : class
-        {
-            return SaveData().TryGetValue(SaveKey(key), out var text)
-                ? ModJson.Read<TModel>(text)
-                : null;
-        }
+            private string SaveKey(string key) => ("smapi/mod-data/" + id + "/" + key).ToLowerInvariant();
 
-        public void WriteSaveData<TModel>(string key, TModel data) where TModel : class
-        {
-            var all = SaveData();
-            if (data == null) all.Remove(SaveKey(key));
-            else all[SaveKey(key)] = ModJson.Write(data);
+            public TModel ReadSaveData<TModel>(string key) where TModel : class
+            {
+                return SaveData().TryGetValue(SaveKey(key), out var text)
+                    ? ModJson.Read<TModel>(text)
+                    : null;
+            }
+
+            public void WriteSaveData<TModel>(string key, TModel data) where TModel : class
+            {
+                var all = SaveData();
+                if (data == null) all.Remove(SaveKey(key));
+                else all[SaveKey(key)] = ModJson.Write(data);
+            }
         }
     }
 }
