@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
+import android.Manifest;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.content.res.ColorStateList;
@@ -36,6 +37,8 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 
+import org.json.JSONException;
+
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -49,6 +52,7 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final int PICK_MODS = 1;
+    private static final int MICROPHONE = 2;
     private static final String STARDEW = "com.chucklefish.stardewvalley";
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -70,6 +74,8 @@ public class MainActivity extends Activity {
     private TextView resultText;
     private TextView crashText;
     private String game;
+    private LinearLayout keyList;
+    private boolean askedMicrophone;
     private Updater updater;
 
     @Override
@@ -113,6 +119,15 @@ public class MainActivity extends Activity {
         modsCard.addView(resultText);
         modList = vertical();
         modsCard.addView(modList);
+
+        LinearLayout keyCard = card(column, "Keybinds");
+        keyList = vertical();
+        keyList.setVisibility(View.GONE);
+        keyCard.addView(button("Show or hide all keybinds", RAISED, v -> {
+            toggle(keyList);
+            showKeybinds();
+        }));
+        keyCard.addView(keyList);
 
         LinearLayout backupCard = card(column, "Backup");
         backupText = text("", 13, MUTED);
@@ -384,8 +399,54 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void showKeybinds() {
+        if (keyList.getVisibility() != View.VISIBLE) return;
+        worker.execute(() -> {
+            List<ModInstaller.Info> mods = ModInstaller.scan(modsDir(), true);
+            mods.removeIf(mod -> !mod.code || mod.id == null);
+            mods.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
+            List<String> names = new ArrayList<>();
+            List<String> details = new ArrayList<>();
+            for (ModInstaller.Info mod : mods) {
+                File file = new File(new File(getExternalFilesDir(null), "Keybinds"), mod.id + ".json");
+                String detail;
+                if (!file.isFile()) {
+                    detail = "Not read yet. Play once with this mod enabled.";
+                } else {
+                    try {
+                        List<String> lines = ModInstaller.keybinds(file);
+                        detail = lines.isEmpty() ? "No keybinds in its settings" : String.join("\n", lines);
+                    } catch (IOException | JSONException e) {
+                        detail = "Could not read: " + e.getMessage();
+                    }
+                }
+                names.add(mod.name);
+                details.add(detail);
+            }
+            runOnUiThread(() -> {
+                keyList.removeAllViews();
+                keyList.addView(text("Keys built into a mod without a setting are not listed.", 12, MUTED));
+                for (int i = 0; i < names.size(); i++) {
+                    TextView name = text(names.get(i), 15, GOLD);
+                    name.setTypeface(null, Typeface.BOLD);
+                    keyList.addView(name, spaced());
+                    TextView detail = text(details.get(i), 13, Color.WHITE);
+                    detail.setTextIsSelectable(true);
+                    keyList.addView(detail);
+                }
+            });
+        });
+    }
+
     private void play() {
         if (game == null) return;
+        if (!askedMicrophone
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                && ModInstaller.usesMicrophone(modsDir())) {
+            askedMicrophone = true;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MICROPHONE);
+            return;
+        }
         GameLauncher.crashFile(this).delete();
         ModHost.statusFile(this).delete();
         ModHost.errorsFile(this).delete();
@@ -407,11 +468,18 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == MICROPHONE) play();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         updater.resume();
         worker.execute(this::backUp);
         showMods();
+        showKeybinds();
         long played = getPreferences(MODE_PRIVATE).getLong("played", 0);
         StringBuilder out = new StringBuilder();
         boolean crashed = false;
