@@ -129,6 +129,12 @@ namespace StardewModdingAPI.Framework.ModLoading
             {
                 reference.Name = "StardewValley";
             }
+            foreach (var reference in module.AssemblyReferences.Where(reference => reference.Name.StartsWith("Microsoft.Xna.Framework")))
+            {
+                reference.Name = "MonoGame.Framework";
+                reference.Version = new Version(3, 8, 0, 0);
+                reference.PublicKeyToken = Array.Empty<byte>();
+            }
             MoveTypes(module);
 
             var changed = 0;
