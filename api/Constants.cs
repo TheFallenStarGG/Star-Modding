@@ -55,7 +55,7 @@ namespace StardewModdingAPI
         {
             get
             {
-                if (!Context.IsWorldReady) return null;
+                if (!Context.HasSave) return null;
                 var farm = (object)Game.Member(Game.Member(Game.Read("player"), "farmName"), "Value");
                 var name = new string(farm.ToString().Where(char.IsLetterOrDigit).ToArray());
                 return name + "_" + Game.Read("uniqueIDForThisGame");
@@ -68,7 +68,8 @@ namespace StardewModdingAPI
     public static class Context
     {
         public static bool IsGameLaunched => Hooks.Launched;
-        public static bool IsWorldReady => Game.Get<bool>("hasLoadedGame");
+        internal static bool HasSave => Game.Get<bool>("hasLoadedGame");
+        public static bool IsWorldReady => Game.Get<bool>("hasLoadedGame") && !(LoadStages.Creating && IsMainPlayer);
 
         public static bool IsPlayerFree => IsWorldReady && Game.Menu == null
             && !Game.Get<bool>("dialogueUp") && !Game.Get<bool>("eventUp");
