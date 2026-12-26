@@ -361,6 +361,7 @@ public class MainActivity extends Activity {
         Switch detailed = new Switch(this);
         detailed.setText("Detailed logging (applies next launch)");
         detailed.setTextColor(Color.WHITE);
+        tint(detailed);
         detailed.setMinimumHeight(dp(48));
         detailed.setChecked(verbose.isFile());
         detailed.setOnCheckedChangeListener((view, checked) -> {
@@ -745,14 +746,35 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String microphoneMod() {
+        for (ModInstaller.Info mod : ModInstaller.scan(modsDir(), true)) {
+            if (ModInstaller.usesMicrophone(mod.folder)) return mod.name;
+        }
+        return null;
+    }
+
+    private void tint(Switch toggle) {
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        toggle.setThumbTintList(new ColorStateList(states, new int[]{GOLD, 0xFFD5DAEE}));
+        toggle.setTrackTintList(new ColorStateList(states, new int[]{0xFFB8902E, 0xFF6B759F}));
+    }
+
     private void play() {
         if (game == null) return;
         if (!askedMicrophone
-                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-                && ModInstaller.usesMicrophone(modsDir())) {
-            askedMicrophone = true;
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MICROPHONE);
-            return;
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            String mod = microphoneMod();
+            if (mod != null) {
+                askedMicrophone = true;
+                new AlertDialog.Builder(this)
+                        .setTitle(mod + " needs your microphone")
+                        .setMessage("It is only asked for because this mod is on. Without it, the mod's voice features will not work.")
+                        .setNegativeButton("Play without it", (dialog, which) -> play())
+                        .setPositiveButton("Allow", (dialog, which) ->
+                                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MICROPHONE))
+                        .show();
+                return;
+            }
         }
         GameLauncher.crashFile(this).delete();
         ModHost.statusFile(this).delete();
@@ -794,7 +816,10 @@ public class MainActivity extends Activity {
             if (exit.getTimestamp() >= played && played > 0 && exit.getProcessName().endsWith(":game")) {
                 crashed = exit.getReason() == ApplicationExitInfo.REASON_CRASH
                         || exit.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE
-                        || exit.getReason() == ApplicationExitInfo.REASON_ANR;
+                        || exit.getReason() == ApplicationExitInfo.REASON_ANR
+                        || exit.getReason() == ApplicationExitInfo.REASON_SIGNALED
+                        && (exit.getStatus() == 4 || exit.getStatus() == 6 || exit.getStatus() == 7
+                        || exit.getStatus() == 8 || exit.getStatus() == 11);
                 out.append("Game closed: reason ").append(exit.getReason())
                         .append(", status ").append(exit.getStatus())
                         .append(' ').append(exit.getDescription()).append('\n');
@@ -1091,6 +1116,7 @@ public class MainActivity extends Activity {
             row.toggle = new Switch(MainActivity.this);
             row.toggle.setMinimumHeight(dp(48));
             row.toggle.setFocusable(false);
+            tint(row.toggle);
             view.addView(row.toggle);
 
             view.setTag(row);
