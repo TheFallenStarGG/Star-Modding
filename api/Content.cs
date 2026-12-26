@@ -141,8 +141,13 @@ namespace StardewModdingAPI
 
         internal static Color[] Pixels(Texture2D texture)
         {
+            var size = StoredSize(texture);
+            var stored = new Color[size.X * size.Y];
+            texture.GetData(stored);
+            if (size.X == texture.Width && size.Y == texture.Height) return stored;
             var pixels = new Color[texture.Width * texture.Height];
-            texture.GetData(pixels);
+            var width = Math.Min(size.X, texture.Width);
+            for (var y = 0; y < Math.Min(size.Y, texture.Height); y++) Array.Copy(stored, y * size.X, pixels, y * texture.Width, width);
             return pixels;
         }
 
