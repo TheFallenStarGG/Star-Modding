@@ -47,8 +47,8 @@ namespace StardewModdingAPI
             AppDomain.CurrentDomain.AssemblyResolve += (sender, args) =>
             {
                 var wanted = new AssemblyName(args.Name).Name;
-                // PC mods name the game assembly with a space, including inside attributes
                 if (wanted == "Stardew Valley") wanted = "StardewValley";
+                if (wanted.StartsWith("Microsoft.Xna.Framework")) wanted = "MonoGame.Framework";
                 return AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(assembly => assembly.GetName().Name == wanted)
                     ?? LoadBundled(wanted);
             };
@@ -174,7 +174,6 @@ namespace StardewModdingAPI
             }
             catch (ReflectionTypeLoadException e)
             {
-                // one feature the game can't support shouldn't stop the rest of the mod
                 Log.Write(manifest.Name + " has parts that can't load: " + e.LoaderExceptions.FirstOrDefault()?.Message);
                 types = e.Types.Where(found => found != null).ToArray();
             }
