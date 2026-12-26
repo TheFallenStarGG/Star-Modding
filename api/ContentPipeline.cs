@@ -308,8 +308,53 @@ namespace StardewModdingAPI
                 }
             }
             if (names.Count == 0) return false;
+            Propagate(names);
             ModEvents.Shared.OnAssetsInvalidated(names);
             return true;
+        }
+
+        private static readonly string[] ItemData =
+        {
+            "Data/AdditionalWallpaperFlooring", "Data/BigCraftables", "Data/Boots", "Data/Furniture", "Data/hats", "Data/Mannequins",
+            "Data/Objects", "Data/Pants", "Data/Shirts", "Data/Tools", "Data/Trinkets", "Data/Weapons"
+        };
+
+        /// <summary>Refresh what the game derived from assets which just changed.</summary>
+        private static void Propagate(HashSet<IAssetName> names)
+        {
+            bool Changed(string asset) => names.Any(name => name.IsEquivalentTo(asset));
+
+            var items = ItemData.Any(Changed);
+            if (items) Refresh("the item list", () => AccessTools.Method(Game.Assembly.GetType("StardewValley.ItemRegistry", true), "ResetCache").Invoke(null, null));
+
+            // the tree seed lookup is built from both the tree data and the item list
+            if (items || Changed("Data/WildTrees"))
+            {
+                Refresh("tree data", () =>
+                {
+                    var tree = Game.Assembly.GetType("StardewValley.TerrainFeatures.Tree", true);
+                    AccessTools.Field(tree, "_WildTreeData").SetValue(null, null);
+                    AccessTools.Field(tree, "_WildTreeSeedLookup").SetValue(null, null);
+                });
+            }
+
+            // the game draws tools from its own copy of this sheet
+            if (Changed("TileSheets/tools"))
+            {
+                Refresh("the tool sprites", () => AccessTools.Method(Game.Assembly.GetType("StardewValley.Game1", true), "ResetToolSpriteSheet").Invoke(null, null));
+            }
+        }
+
+        private static void Refresh(string what, Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception e)
+            {
+                Log.Once("Could not refresh " + what + ": " + e);
+            }
         }
 
         private static void Reload(StarContentManager manager, (string, int) key, CachedAsset asset)
@@ -354,15 +399,7 @@ namespace StardewModdingAPI
             if (from is Texture2D source && to is Texture2D target)
             {
                 if (source.Width != target.Width || source.Height != target.Height) return false;
-                try
-                {
-                    if (Textures.StoredSize(source) != Textures.StoredSize(target)) return false;
-                    Textures.CopyStored(source, target);
-                }
-                catch (ArgumentException e)
-                {
-                    throw new InvalidOperationException("Texture sizes disagree. New: " + Textures.Describe(source) + ". Old: " + Textures.Describe(target), e);
-                }
+                Textures.Copy(source, target);
                 return true;
             }
             if (from is IDictionary entries && to is IDictionary dictionary && !dictionary.IsReadOnly)
