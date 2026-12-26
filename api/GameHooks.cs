@@ -83,6 +83,27 @@ namespace StardewModdingAPI.Utilities
 
 namespace StardewModdingAPI
 {
+    internal static class Night
+    {
+        internal static bool DayEnded { get; private set; }
+
+        internal static bool Saving { get; private set; }
+
+        internal static void Begin()
+        {
+            if (!Context.IsWorldReady) return;
+            DayEnded = true;
+            ModEvents.Shared.OnDayEnding();
+            Saving = Game.Get<bool>("saveOnNewDay");
+        }
+
+        internal static void Reset()
+        {
+            DayEnded = false;
+            Saving = false;
+        }
+    }
+
     internal class StarModHooks : Utilities.DelegatingModHooks
     {
         internal StarModHooks(ModHooks parent) : base(parent)
@@ -107,6 +128,19 @@ namespace StardewModdingAPI
                 Log.Once("Input override failed: " + e);
             }
             base.OnGame1_UpdateControlInput(ref keyboardState, ref mouseState, ref gamePadState, action);
+        }
+
+        public override void OnGame1_NewDayAfterFade(Action action)
+        {
+            try
+            {
+                Night.Begin();
+            }
+            catch (Exception e)
+            {
+                Log.Once("Ending the day failed: " + e);
+            }
+            base.OnGame1_NewDayAfterFade(action);
         }
 
         public override void CreatedInitialLocations()
