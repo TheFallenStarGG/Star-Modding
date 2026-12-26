@@ -354,7 +354,7 @@ namespace StardewModdingAPI
             ModID = id;
             DirectoryPath = folder;
             Translation = new TranslationHelper(id, folder);
-            Data = new DataHelper(id, folder, Path.Combine(dataRoot, id));
+            Data = new Framework.ModHelpers.DataHelper(id, folder, Path.Combine(dataRoot, id));
             Reflection = new ReflectionHelper(id);
             ConsoleCommands = new CommandHelper(id);
             ContentPacks = new ContentPackHelper(id);
