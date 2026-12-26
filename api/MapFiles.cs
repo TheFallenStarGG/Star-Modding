@@ -1,29 +1,65 @@
 using System;
 using System.IO;
+using System.Reflection;
+using Mono.Cecil;
 using StardewModdingAPI.Framework.ModLoading.Rewriters;
 
 namespace StardewModdingAPI.Framework
 {
-    /// <summary>Loads map files from a mod folder through the game's own xTile.</summary>
     internal static class MapFiles
     {
+        private static Type tmxFormat;
+
         internal static object Load(string path)
         {
             var manager = Reach.Path(Reach.Find("xTile.Format.FormatManager"), "Instance");
-            try
+            if (path.EndsWith(".tmx", StringComparison.OrdinalIgnoreCase) && Reach.Call<object>(manager, "GetMapFormatByExtension", "tmx") == null)
             {
-                return Reach.Call<object>(manager, "LoadMap", path);
-            }
-            catch (Exception) when (path.EndsWith(".tmx", StringComparison.OrdinalIgnoreCase))
-            {
-                // the TMX format may not be registered yet
-                var type = Type.GetType("TMXTile.TMXFormat, TMXTile", true);
+                var type = TmxFormat();
                 Reach.Call(manager, "RegisterMapFormat", Activator.CreateInstance(type, 16, 16, 4, 4));
-                return Reach.Call<object>(manager, "LoadMap", path);
             }
+            return Reach.Call<object>(manager, "LoadMap", path);
         }
 
-        /// <summary>Point each tilesheet at the mod's own image if it ships one, else at the game's content.</summary>
+        private static Type TmxFormat()
+        {
+            if (tmxFormat != null) return tmxFormat;
+            var folder = Path.Combine(Path.GetDirectoryName(typeof(MapFiles).Assembly.Location), "extra");
+            var version = Reach.Find("xTile.Format.FormatManager").Assembly.GetName().Version;
+            var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(folder);
+            using var output = new MemoryStream();
+            using (var module = ModuleDefinition.ReadModule(Path.Combine(folder, "TMXTile.dll"), new ReaderParameters { AssemblyResolver = resolver, InMemory = true }))
+            {
+                foreach (var reference in module.AssemblyReferences)
+                {
+                    if (reference.Name == "xTile") reference.Version = version;
+                }
+                module.Write(output);
+            }
+            var assembly = Assembly.Load(output.ToArray());
+            try
+            {
+                assembly.GetTypes();
+            }
+            catch (ReflectionTypeLoadException e)
+            {
+                foreach (var error in e.LoaderExceptions) Log.Once("TMX support could not load: " + error);
+            }
+            return tmxFormat = assembly.GetType("TMXTile.TMXFormat", true);
+        }
+
+        private static string FindSheet(string root, string path)
+        {
+            if (!path.StartsWith(root, StringComparison.Ordinal)) return null;
+            foreach (var extension in new[] { "", ".png", ".xnb" })
+            {
+                var file = JsonFiles.Resolve(root, path.Substring(root.Length) + extension);
+                if (File.Exists(file)) return file;
+            }
+            return null;
+        }
+
         internal static void FixTileSheets(object map, string modFolder, string mapPath, Func<string, string> internalName)
         {
             var mapFolder = Path.GetDirectoryName(mapPath);
@@ -32,19 +68,15 @@ namespace StardewModdingAPI.Framework
             {
                 string source = ((string)sheet.ImageSource).Replace('\\', '/');
                 if (source.StartsWith("SMAPI/", StringComparison.OrdinalIgnoreCase)) continue;
-                var file = Path.GetFullPath(Path.Combine(mapFolder, source));
-                if (!File.Exists(file))
-                {
-                    if (File.Exists(file + ".png")) file += ".png";
-                    else if (File.Exists(file + ".xnb")) file += ".xnb";
-                }
-                if (File.Exists(file) && file.StartsWith(root, StringComparison.Ordinal))
+                var file = FindSheet(root, Path.GetFullPath(Path.Combine(mapFolder, source)));
+                if (file != null)
                 {
                     sheet.ImageSource = internalName(file.Substring(root.Length).Replace('\\', '/'));
                     continue;
                 }
                 if (source.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) source = source.Substring(0, source.Length - 4);
-                sheet.ImageSource = source.StartsWith("Maps/", StringComparison.OrdinalIgnoreCase) ? source : "Maps/" + Path.GetFileName(source);
+                if (Path.IsPathRooted(source) || source.Contains("..")) source = Path.GetFileName(source);
+                sheet.ImageSource = source.StartsWith("Maps/", StringComparison.OrdinalIgnoreCase) ? source : "Maps/" + source;
             }
         }
     }
