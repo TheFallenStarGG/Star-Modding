@@ -39,6 +39,14 @@ namespace StardewModdingAPI
     public static class Loader
     {
         private static string mods;
+        private static string natives;
+        private static readonly HashSet<AssemblyLoadContext> contexts = new HashSet<AssemblyLoadContext>();
+
+        private static IntPtr LoadNative(Assembly assembly, string name)
+        {
+            var file = Path.Combine(natives, "lib" + name + ".so");
+            return File.Exists(file) && NativeLibrary.TryLoad(file, out var handle) ? handle : IntPtr.Zero;
+        }
 
         public static void Start(string folder)
         {
@@ -54,12 +62,7 @@ namespace StardewModdingAPI
                 return AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(assembly => assembly.GetName().Name == wanted)
                     ?? LoadBundled(wanted);
             };
-            var natives = File.ReadAllText(Path.Combine(folder, "native-path.txt"));
-            AssemblyLoadContext.Default.ResolvingUnmanagedDll += (assembly, name) =>
-            {
-                var file = Path.Combine(natives, "lib" + name + ".so");
-                return File.Exists(file) && NativeLibrary.TryLoad(file, out var handle) ? handle : IntPtr.Zero;
-            };
+            natives = File.ReadAllText(Path.Combine(folder, "native-path.txt"));
             Game.Assembly = Assembly.Load("StardewValley");
             Rewriter.Start(folder);
             Hooks.Install(new Harmony("StarModding.Loader"));
@@ -80,7 +83,10 @@ namespace StardewModdingAPI
             var loaded = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(assembly => assembly.GetName().Name == name);
             if (loaded != null) return loaded;
             var bytes = File.ReadAllBytes(file);
-            return Assembly.Load(Rewriter.Rewrite(bytes, Path.GetDirectoryName(file), Path.GetFileName(file)));
+            var assembly = Assembly.Load(Rewriter.Rewrite(bytes, Path.GetDirectoryName(file), Path.GetFileName(file)));
+            var context = AssemblyLoadContext.GetLoadContext(assembly);
+            if (context != null && contexts.Add(context)) context.ResolvingUnmanagedDll += LoadNative;
+            return assembly;
         }
 
         internal static readonly List<ModInfo> Registry = new List<ModInfo>();
