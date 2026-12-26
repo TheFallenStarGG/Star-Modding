@@ -8,10 +8,9 @@ using StardewModdingAPI.Utilities;
 
 namespace StardewModdingAPI
 {
-    // PC mods annotate their models for Newtonsoft.Json, so mod files must be read with it
     internal static class ModJson
     {
-        private static readonly JsonSerializerSettings Settings = new JsonSerializerSettings
+        internal static readonly JsonSerializerSettings Settings = new JsonSerializerSettings
         {
             Formatting = Formatting.Indented,
             ObjectCreationHandling = ObjectCreationHandling.Replace,
@@ -22,7 +21,6 @@ namespace StardewModdingAPI
 
         internal static string Write<T>(T data) => JsonConvert.SerializeObject(data, Settings);
 
-        // mod files write these as "x, y" text or as objects
         private class Shapes : JsonConverter
         {
             public override bool CanWrite => false;
