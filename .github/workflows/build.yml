@@ -57,6 +57,9 @@ jobs:
           for name in Newtonsoft.Json Newtonsoft.Json.Bson System.Net.Http.Formatting Pathoschild.Http.Client Markdig Mono.Cecil DeepCloner; do
             cp "managed/out/$name.dll" app/src/main/assets/libs/
           done
+          # the Android game can't read .tmx maps without this
+          curl -fsSL -o tmxtile.nupkg https://api.nuget.org/v3-flatcontainer/platonymous.tmxtile/1.5.9/platonymous.tmxtile.1.5.9.nupkg
+          unzip -o -j tmxtile.nupkg 'lib/*/TMXTile.dll' -d app/src/main/assets/libs
       - run: |
           curl -fsSL -o runtime.nupkg https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.runtime.mono.android-arm64/9.0.8/microsoft.netcore.app.runtime.mono.android-arm64.9.0.8.nupkg
           mkdir -p app/src/main/assets/runtime
