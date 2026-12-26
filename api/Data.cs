@@ -64,18 +64,7 @@ namespace StardewModdingAPI
             private readonly string id;
             private readonly string folder;
             private readonly string global;
-            private readonly object JsonHelper = CreateJsonHelper();
-
-            private static object CreateJsonHelper()
-            {
-                var type = Type.GetType("StardewModdingAPI.Toolkit.Serialization.JsonHelper, SMAPI.Toolkit");
-                if (type == null) return null;
-                var helper = Activator.CreateInstance(type);
-                var settings = (Newtonsoft.Json.JsonSerializerSettings)type.GetProperty("JsonSettings").GetValue(helper);
-                foreach (var converter in ModJson.Settings.Converters.Reverse())
-                    settings.Converters.Insert(0, converter);
-                return helper;
-            }
+            private readonly object JsonHelper = SCore.Instance.JsonHelper;
 
             internal DataHelper(string id, string folder, string global)
             {
@@ -106,7 +95,7 @@ namespace StardewModdingAPI
 
             private IDictionary<string, string> SaveData()
             {
-                if (!Context.IsWorldReady) throw new InvalidOperationException("Save data is only available while a save is loaded");
+                if (!Context.HasSave) throw new InvalidOperationException("Save data is only available while a save is loaded");
                 if (!Context.IsMainPlayer) throw new InvalidOperationException("Save data is only available to the main player");
                 return (IDictionary<string, string>)Game.Read("CustomData");
             }
