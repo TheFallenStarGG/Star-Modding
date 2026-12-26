@@ -27,6 +27,15 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.view.View;
 import android.widget.AdapterView;
+import android.widget.BaseAdapter;
+import android.widget.HorizontalScrollView;
+import android.widget.ListView;
+import android.text.Editable;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
+import android.view.WindowManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -46,6 +55,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -55,9 +69,6 @@ public class MainActivity extends Activity {
     private static final int MICROPHONE = 2;
     private static final String STARDEW = "com.chucklefish.stardewvalley";
 
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final List<String> packages = new ArrayList<>();
-    private TextView gameText;
     private static final int NIGHT = 0xFF121731;
     private static final int PANEL = 0xFF1D2447;
     private static final int RAISED = 0xFF2B3461;
@@ -65,18 +76,67 @@ public class MainActivity extends Activity {
     private static final int TEAL = 0xFF2F7D78;
     private static final int MUTED = 0xFFA9B4D6;
     private static final int DANGER = 0xFFFF8F8F;
+    private static final int[] TILES = {0xFF2F7D78, 0xFF6A5AAE, 0xFFA65D7B, 0xFF3F6FB0, 0xFF8A6D3B, 0xFF4F8A53};
 
+    private static final int HOME = 0;
+    private static final int MODS = 1;
+    private static final int KEYS = 2;
+    private static final int MORE = 3;
+
+    private static final int ALL = 0;
+    private static final int ON = 1;
+    private static final int OFF = 2;
+    private static final int NEEDS = 3;
+
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final List<String> packages = new ArrayList<>();
+    private final View[] pages = new View[4];
+    private final TextView[] tabs = new TextView[4];
+    private final TextView[] chips = new TextView[4];
+
+    private final List<ModInstaller.Info> allMods = new ArrayList<>();
+    private final List<ModInstaller.Info> shownMods = new ArrayList<>();
+    private final Map<ModInstaller.Info, List<String>> missing = new HashMap<>();
+    private final List<KeyEntry> allKeys = new ArrayList<>();
+    private final List<KeyEntry> shownKeys = new ArrayList<>();
+    private final Set<String> openKeys = new HashSet<>();
+
+    private final BaseAdapter modAdapter = new ModAdapter();
+    private final BaseAdapter keyAdapter = new KeyAdapter();
+
+    private int filter = ALL;
+    private EditText modSearch;
+    private EditText keySearch;
+    private TextView modEmpty;
+    private TextView keyEmpty;
+    private TextView modCount;
+    private TextView modProblem;
+    private TextView crashNotice;
+    private TextView backupNotice;
+
+    private TextView gameText;
     private TextView backupText;
     private Button backupAllow;
-
-    private LinearLayout modList;
     private Button play;
     private TextView resultText;
     private TextView crashText;
     private String game;
-    private LinearLayout keyList;
-    private boolean askedMicrophone;
     private Updater updater;
+    private boolean askedMicrophone;
+
+    private static final class KeyEntry {
+        String name;
+        String id;
+        String detail;
+        int count;
+    }
+
+    private static final class ModRow {
+        TextView tile;
+        TextView name;
+        TextView detail;
+        Switch toggle;
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -84,50 +144,189 @@ public class MainActivity extends Activity {
 
         getWindow().setBackgroundDrawable(new ColorDrawable(NIGHT));
         getWindow().setStatusBarColor(NIGHT);
-        getWindow().setNavigationBarColor(NIGHT);
+        getWindow().setNavigationBarColor(PANEL);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+
+        FrameLayout content = new FrameLayout(this);
+        pages[HOME] = homePage();
+        pages[MODS] = modsPage();
+        pages[KEYS] = keysPage();
+        pages[MORE] = morePage();
+        for (View page : pages) content.addView(page, new FrameLayout.LayoutParams(-1, -1));
+
+        LinearLayout root = vertical();
+        root.setFitsSystemWindows(true);
+        root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(navigation(), new LinearLayout.LayoutParams(-1, -2));
+        setContentView(root);
+        showPage(state == null ? HOME : state.getInt("page", HOME));
+
+        updater = new Updater(this);
+        updater.start();
+
+        askForBackupAccess();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        for (int i = 0; i < pages.length; i++) {
+            if (pages[i].getVisibility() == View.VISIBLE) state.putInt("page", i);
+        }
+    }
+
+    private View navigation() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setBackgroundColor(PANEL);
+        bar.setPadding(dp(8), dp(8), dp(8), dp(8));
+        String[] names = {"Home", "Mods", "Keybinds", "More"};
+        for (int i = 0; i < names.length; i++) {
+            int page = i;
+            tabs[i] = text(names[i], 14, MUTED);
+            tabs[i].setGravity(Gravity.CENTER);
+            tabs[i].setMinHeight(dp(48));
+            tabs[i].setOnClickListener(v -> showPage(page));
+            bar.addView(tabs[i], new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        return bar;
+    }
+
+    private void showPage(int page) {
+        for (int i = 0; i < pages.length; i++) {
+            boolean selected = i == page;
+            pages[i].setVisibility(selected ? View.VISIBLE : View.GONE);
+            tabs[i].setSelected(selected);
+            tabs[i].setTextColor(selected ? NIGHT : MUTED);
+            tabs[i].setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
+            tabs[i].setBackground(rounded(selected ? GOLD : Color.TRANSPARENT, dp(24)));
+        }
+        View focused = getCurrentFocus();
+        if (focused != null) {
+            focused.clearFocus();
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(focused.getWindowToken(), 0);
+        }
+    }
+
+    private View homePage() {
         LinearLayout column = vertical();
-        column.setPadding(dp(16), dp(16), dp(16), dp(32));
+        column.setPadding(dp(16), dp(16), dp(16), dp(24));
         column.addView(header());
 
-        LinearLayout gameCard = card(column, "Game");
         Spinner spinner = new Spinner(this);
         spinner.setMinimumHeight(dp(48));
         FrameLayout field = new FrameLayout(this);
         field.setBackground(rounded(RAISED, dp(12)));
         field.addView(spinner, new FrameLayout.LayoutParams(-1, -2));
-        gameCard.addView(field, spaced());
+        column.addView(field, margin(16));
 
         play = button("\u25B6  Play", GOLD, v -> play());
         play.setTextColor(NIGHT);
-        play.setTextSize(20);
+        play.setTextSize(24);
         play.setTypeface(null, Typeface.BOLD);
-        play.setMinimumHeight(dp(60));
+        play.setMinimumHeight(dp(76));
         play.setEnabled(false);
         play.setAlpha(0.4f);
-        gameCard.addView(play);
+        column.addView(play, margin(12));
+
+        crashNotice = notice("The game closed with an error. Tap to see the log.", DANGER, v -> showPage(MORE));
+        column.addView(crashNotice, margin(12));
+
+        modCount = notice("", Color.WHITE, v -> {
+            setFilter(ALL);
+            showPage(MODS);
+        });
+        modCount.setVisibility(View.VISIBLE);
+        column.addView(modCount, margin(12));
+
+        modProblem = notice("", GOLD, v -> {
+            setFilter(NEEDS);
+            showPage(MODS);
+        });
+        column.addView(modProblem, margin(8));
+
+        backupNotice = notice("Backups are off. Tap to turn them on.", GOLD, v -> openBackupAccess());
+        column.addView(backupNotice, margin(8));
 
         gameText = text("", 12, MUTED);
         gameText.setTextIsSelectable(true);
         gameText.setVisibility(View.GONE);
-        gameCard.addView(link("Game details", v -> toggle(gameText)));
-        gameCard.addView(gameText);
+        column.addView(link("Game details", v -> toggle(gameText)));
+        column.addView(gameText);
 
-        LinearLayout modsCard = card(column, "Mods");
-        modsCard.addView(button("+  Add mods (.zip)", TEAL, v -> pickMods()));
+        fillSpinner(spinner);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(column);
+        return scroll;
+    }
+
+    private View modsPage() {
+        LinearLayout page = vertical();
+        page.setPadding(dp(16), dp(12), dp(16), 0);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(title("Mods"), new LinearLayout.LayoutParams(0, -2, 1));
+        Button add = button("+  Add mods", TEAL, v -> pickMods());
+        add.setPadding(dp(18), 0, dp(18), 0);
+        top.addView(add, new LinearLayout.LayoutParams(-2, -2));
+        page.addView(top);
+
         resultText = text("", 13, MUTED);
+        resultText.setMaxLines(4);
         resultText.setVisibility(View.GONE);
-        modsCard.addView(resultText);
-        modList = vertical();
-        modsCard.addView(modList);
+        resultText.setOnClickListener(v -> v.setVisibility(View.GONE));
+        page.addView(resultText);
 
-        LinearLayout keyCard = card(column, "Keybinds");
-        keyList = vertical();
-        keyList.setVisibility(View.GONE);
-        keyCard.addView(button("Show or hide all keybinds", RAISED, v -> {
-            toggle(keyList);
-            showKeybinds();
-        }));
-        keyCard.addView(keyList);
+        modSearch = search("Search mods", this::applyModFilter);
+        page.addView(modSearch, margin(8));
+
+        LinearLayout row = new LinearLayout(this);
+        for (int i = 0; i < chips.length; i++) {
+            int choice = i;
+            chips[i] = text("", 13, MUTED);
+            chips[i].setGravity(Gravity.CENTER);
+            chips[i].setMinHeight(dp(40));
+            chips[i].setPadding(dp(16), 0, dp(16), 0);
+            chips[i].setOnClickListener(v -> setFilter(choice));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+            params.rightMargin = dp(8);
+            row.addView(chips[i], params);
+        }
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.addView(row);
+        page.addView(chipScroll, margin(8));
+
+        modEmpty = text("", 14, MUTED);
+        modEmpty.setGravity(Gravity.CENTER);
+        page.addView(modEmpty, margin(24));
+
+        page.addView(list(modAdapter), new LinearLayout.LayoutParams(-1, 0, 1));
+        return page;
+    }
+
+    private View keysPage() {
+        LinearLayout page = vertical();
+        page.setPadding(dp(16), dp(12), dp(16), 0);
+        page.addView(title("Keybinds"));
+        page.addView(text("Keys built into a mod without a setting are not listed.", 12, MUTED));
+        keySearch = search("Search by mod, action or key", this::applyKeyFilter);
+        page.addView(keySearch, margin(8));
+        keyEmpty = text("", 14, MUTED);
+        keyEmpty.setGravity(Gravity.CENTER);
+        page.addView(keyEmpty, margin(24));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, 0, 1);
+        params.topMargin = dp(8);
+        page.addView(list(keyAdapter), params);
+        return page;
+    }
+
+    private View morePage() {
+        LinearLayout column = vertical();
+        column.setPadding(dp(16), dp(12), dp(16), dp(24));
+        column.addView(title("More"));
 
         LinearLayout backupCard = card(column, "Backup");
         backupText = text("", 13, MUTED);
@@ -174,14 +373,7 @@ public class MainActivity extends Activity {
         });
         tools.addView(detailed);
         tools.addView(button("Export game DLLs", RAISED, v -> exportGameFiles()));
-        EditText command = new EditText(this);
-        command.setHint("Console command, e.g. help");
-        command.setSingleLine(true);
-        command.setTextSize(15);
-        command.setTextColor(Color.WHITE);
-        command.setHintTextColor(MUTED);
-        command.setBackground(rounded(NIGHT, dp(12)));
-        command.setPadding(dp(14), dp(12), dp(14), dp(12));
+        EditText command = input("Console command, e.g. help");
         tools.addView(command, spaced());
         tools.addView(button("Send command", RAISED, v -> {
             String line = command.getText().toString().trim();
@@ -199,18 +391,7 @@ public class MainActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(column);
-        FrameLayout root = new FrameLayout(this);
-        root.setFitsSystemWindows(true);
-        root.addView(scroll);
-        setContentView(root);
-
-        fillSpinner(spinner);
-        showMods();
-
-        updater = new Updater(this);
-        updater.start();
-
-        askForBackupAccess();
+        return scroll;
     }
 
     private void askForBackupAccess() {
@@ -236,6 +417,7 @@ public class MainActivity extends Activity {
 
     private void showBackup(String error) {
         boolean allowed = Backup.allowed();
+        backupNotice.setVisibility(allowed ? View.GONE : View.VISIBLE);
         backupAllow.setVisibility(allowed ? View.GONE : View.VISIBLE);
         if (!allowed) {
             backupText.setTextColor(GOLD);
@@ -268,6 +450,64 @@ public class MainActivity extends Activity {
         return view;
     }
 
+    private TextView title(String value) {
+        TextView view = text(value, 26, Color.WHITE);
+        view.setTypeface(null, Typeface.BOLD);
+        return view;
+    }
+
+    private TextView notice(String value, int color, View.OnClickListener action) {
+        TextView view = text(value, 15, color);
+        view.setPadding(dp(16), dp(14), dp(16), dp(14));
+        view.setBackground(pressable(PANEL, dp(14)));
+        view.setOnClickListener(action);
+        view.setVisibility(View.GONE);
+        return view;
+    }
+
+    private EditText input(String hint) {
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        field.setSingleLine(true);
+        field.setTextSize(15);
+        field.setTextColor(Color.WHITE);
+        field.setHintTextColor(MUTED);
+        field.setBackground(rounded(RAISED, dp(12)));
+        field.setPadding(dp(14), dp(12), dp(14), dp(12));
+        return field;
+    }
+
+    private EditText search(String hint, Runnable changed) {
+        EditText field = input(hint);
+        field.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence value, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence value, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable value) {
+                changed.run();
+            }
+        });
+        return field;
+    }
+
+    private ListView list(BaseAdapter adapter) {
+        ListView view = new ListView(this);
+        view.setDivider(new ColorDrawable(Color.TRANSPARENT));
+        view.setDividerHeight(dp(8));
+        view.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        view.setClipToPadding(false);
+        view.setPadding(0, 0, 0, dp(16));
+        view.setFastScrollEnabled(true);
+        view.setAdapter(adapter);
+        return view;
+    }
+
     private static GradientDrawable rounded(int color, int radius) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(color);
@@ -275,9 +515,17 @@ public class MainActivity extends Activity {
         return shape;
     }
 
+    private static RippleDrawable pressable(int color, int radius) {
+        return new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), rounded(color, radius), rounded(Color.WHITE, radius));
+    }
+
     private LinearLayout.LayoutParams spaced() {
+        return margin(8);
+    }
+
+    private LinearLayout.LayoutParams margin(int top) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.topMargin = dp(8);
+        params.topMargin = dp(top);
         return params;
     }
 
@@ -289,7 +537,7 @@ public class MainActivity extends Activity {
         button.setTextColor(Color.WHITE);
         button.setStateListAnimator(null);
         button.setMinimumHeight(dp(48));
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), rounded(color, dp(12)), null));
+        button.setBackground(pressable(color, dp(12)));
         button.setOnClickListener(action);
         button.setLayoutParams(spaced());
         return button;
@@ -400,42 +648,101 @@ public class MainActivity extends Activity {
     }
 
     private void showKeybinds() {
-        if (keyList.getVisibility() != View.VISIBLE) return;
         worker.execute(() -> {
             List<ModInstaller.Info> mods = ModInstaller.scan(modsDir(), true);
             mods.removeIf(mod -> !mod.code || mod.id == null);
             mods.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
-            List<String> names = new ArrayList<>();
-            List<String> details = new ArrayList<>();
+            List<KeyEntry> entries = new ArrayList<>();
             for (ModInstaller.Info mod : mods) {
                 File file = new File(new File(getExternalFilesDir(null), "Keybinds"), mod.id + ".json");
-                String detail;
+                KeyEntry entry = new KeyEntry();
+                entry.name = mod.name;
+                entry.id = mod.id;
                 if (!file.isFile()) {
-                    detail = "Not read yet. Play once with this mod enabled.";
+                    entry.detail = "Not read yet. Play once with this mod enabled.";
                 } else {
                     try {
                         List<String> lines = ModInstaller.keybinds(file);
-                        detail = lines.isEmpty() ? "No keybinds in its settings" : String.join("\n", lines);
+                        entry.count = lines.size();
+                        entry.detail = lines.isEmpty() ? "No keybinds in its settings" : String.join("\n", lines);
                     } catch (IOException | JSONException e) {
-                        detail = "Could not read: " + e.getMessage();
+                        entry.detail = "Could not read: " + e.getMessage();
                     }
                 }
-                names.add(mod.name);
-                details.add(detail);
+                entries.add(entry);
             }
+            entries.sort((a, b) -> Boolean.compare(a.count == 0, b.count == 0));
             runOnUiThread(() -> {
-                keyList.removeAllViews();
-                keyList.addView(text("Keys built into a mod without a setting are not listed.", 12, MUTED));
-                for (int i = 0; i < names.size(); i++) {
-                    TextView name = text(names.get(i), 15, GOLD);
-                    name.setTypeface(null, Typeface.BOLD);
-                    keyList.addView(name, spaced());
-                    TextView detail = text(details.get(i), 13, Color.WHITE);
-                    detail.setTextIsSelectable(true);
-                    keyList.addView(detail);
-                }
+                allKeys.clear();
+                allKeys.addAll(entries);
+                applyKeyFilter();
             });
         });
+    }
+
+    private static boolean contains(String value, String wanted) {
+        return value != null && value.toLowerCase(Locale.ROOT).contains(wanted);
+    }
+
+    private static String query(EditText field) {
+        return field.getText().toString().trim().toLowerCase(Locale.ROOT);
+    }
+
+    private void applyKeyFilter() {
+        String wanted = query(keySearch);
+        shownKeys.clear();
+        for (KeyEntry entry : allKeys) {
+            if (contains(entry.name, wanted) || contains(entry.detail, wanted)) shownKeys.add(entry);
+        }
+        keyEmpty.setText(allKeys.isEmpty() ? "Enable a mod to see its keys here." : "Nothing matches that search.");
+        keyEmpty.setVisibility(shownKeys.isEmpty() ? View.VISIBLE : View.GONE);
+        keyAdapter.notifyDataSetChanged();
+    }
+
+    private final class KeyAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return shownKeys.size();
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return shownKeys.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View reused, ViewGroup parent) {
+            LinearLayout row = (LinearLayout) reused;
+            if (row == null) {
+                row = vertical();
+                row.setPadding(dp(14), dp(10), dp(14), dp(10));
+                TextView name = text("", 16, Color.WHITE);
+                name.setTypeface(null, Typeface.BOLD);
+                row.addView(name);
+                row.addView(text("", 13, MUTED));
+            }
+            KeyEntry entry = shownKeys.get(position);
+            String wanted = query(keySearch);
+            boolean open = openKeys.contains(entry.id) || (!wanted.isEmpty() && contains(entry.detail, wanted));
+            TextView name = (TextView) row.getChildAt(0);
+            TextView detail = (TextView) row.getChildAt(1);
+            name.setText(entry.name);
+            String summary = entry.count == 1 ? "1 keybind" : entry.count + " keybinds";
+            detail.setText(open || entry.count == 0 ? entry.detail : summary + ". Tap to show.");
+            detail.setTextColor(open ? Color.WHITE : MUTED);
+            row.setBackground(pressable(PANEL, dp(14)));
+            row.setOnClickListener(v -> {
+                if (!openKeys.remove(entry.id)) openKeys.add(entry.id);
+                notifyDataSetChanged();
+            });
+            row.setClickable(entry.count > 0);
+            return row;
+        }
     }
 
     private void play() {
@@ -479,7 +786,6 @@ public class MainActivity extends Activity {
         updater.resume();
         worker.execute(this::backUp);
         showMods();
-        showKeybinds();
         long played = getPreferences(MODE_PRIVATE).getLong("played", 0);
         StringBuilder out = new StringBuilder();
         boolean crashed = false;
@@ -545,6 +851,7 @@ public class MainActivity extends Activity {
             }
         }
         crashText.setText(out.length() == 0 ? "Nothing logged yet" : out.substring(Math.max(0, out.length() - 100000)));
+        crashNotice.setVisibility(crashed ? View.VISIBLE : View.GONE);
         if (crashed) crashText.setVisibility(View.VISIBLE);
     }
 
@@ -644,52 +951,168 @@ public class MainActivity extends Activity {
     }
 
     private void drawMods(List<ModInstaller.Info> mods) {
-        modList.removeAllViews();
-        long enabled = mods.stream().filter(mod -> mod.enabled).count();
-        TextView summary = text(mods.isEmpty()
-                ? "No mods yet. Tap Add mods and pick one or more .zip files."
-                : enabled + " of " + mods.size() + " enabled", 13, MUTED);
-        summary.setPadding(0, dp(12), 0, dp(4));
-        modList.addView(summary);
+        allMods.clear();
+        allMods.addAll(mods);
+        missing.clear();
+        Set<String> active = new HashSet<>();
         for (ModInstaller.Info mod : mods) {
-            LinearLayout row = vertical();
-            row.setPadding(dp(12), dp(10), dp(12), dp(6));
-            row.setBackground(rounded(RAISED, dp(14)));
-
-            LinearLayout top = new LinearLayout(this);
-            top.setGravity(Gravity.CENTER_VERTICAL);
-            LinearLayout labels = vertical();
-            labels.addView(text(mod.name, 16, mod.enabled ? Color.WHITE : MUTED));
-            String detail = (mod.version == null ? "" : "v" + mod.version + "  ")
-                    + (mod.author == null ? "" : "by " + mod.author);
-            labels.addView(text(detail, 12, MUTED));
-            top.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
-
-            Switch toggle = new Switch(this);
-            toggle.setChecked(mod.enabled);
-            toggle.setMinimumHeight(dp(48));
-            toggle.setContentDescription("Enable " + mod.name);
-            toggle.setOnCheckedChangeListener((view, checked) -> setEnabled(mod, checked));
-            top.addView(toggle);
-            row.addView(top);
-
-            if (mod.enabled) {
-                List<String> missing = new ArrayList<>();
-                for (String id : mod.requires) {
-                    if (mods.stream().noneMatch(other -> other.enabled && id.equalsIgnoreCase(other.id))) missing.add(id);
-                }
-                if (!missing.isEmpty()) {
-                    row.addView(text("\u26A0 Needs: " + String.join(", ", missing), 12, GOLD));
-                }
-            }
-
-            Button remove = link("Remove", v -> confirmRemove(mod));
-            remove.setTextColor(DANGER);
-            remove.setTextSize(13);
-            remove.setContentDescription("Remove " + mod.name);
-            row.addView(remove, new LinearLayout.LayoutParams(-2, dp(48)));
-            modList.addView(row, spaced());
+            if (mod.enabled && mod.id != null) active.add(mod.id.toLowerCase(Locale.ROOT));
         }
+        for (ModInstaller.Info mod : mods) {
+            if (!mod.enabled) continue;
+            List<String> needed = new ArrayList<>();
+            for (String id : mod.requires) {
+                if (!active.contains(id.toLowerCase(Locale.ROOT))) needed.add(id);
+            }
+            if (!needed.isEmpty()) missing.put(mod, needed);
+        }
+
+        long enabled = mods.stream().filter(mod -> mod.enabled).count();
+        modCount.setText(mods.isEmpty()
+                ? "No mods yet. Tap to add some."
+                : enabled + " of " + mods.size() + " mods on. Tap to manage.");
+        modProblem.setText(missing.size() == 1
+                ? "\u26A0 1 mod is missing something it needs"
+                : "\u26A0 " + missing.size() + " mods are missing something they need");
+        modProblem.setVisibility(missing.isEmpty() ? View.GONE : View.VISIBLE);
+        applyModFilter();
+        showKeybinds();
+    }
+
+    private void setFilter(int choice) {
+        filter = choice;
+        applyModFilter();
+    }
+
+    private boolean passes(ModInstaller.Info mod, int choice) {
+        if (choice == ON) return mod.enabled;
+        if (choice == OFF) return !mod.enabled;
+        if (choice == NEEDS) return missing.containsKey(mod);
+        return true;
+    }
+
+    private void applyModFilter() {
+        String wanted = query(modSearch);
+        shownMods.clear();
+        for (ModInstaller.Info mod : allMods) {
+            if (passes(mod, filter)
+                    && (contains(mod.name, wanted) || contains(mod.author, wanted) || contains(mod.id, wanted))) {
+                shownMods.add(mod);
+            }
+        }
+        String[] names = {"All", "On", "Off", "Missing needs"};
+        for (int i = 0; i < chips.length; i++) {
+            int choice = i;
+            long count = allMods.stream().filter(mod -> passes(mod, choice)).count();
+            chips[i].setText(names[i] + "  " + count);
+            chips[i].setSelected(i == filter);
+            chips[i].setTextColor(i == filter ? NIGHT : MUTED);
+            chips[i].setBackground(rounded(i == filter ? GOLD : PANEL, dp(20)));
+        }
+        modEmpty.setText(allMods.isEmpty()
+                ? "No mods yet. Tap Add mods and pick one or more .zip files."
+                : "No mods match.");
+        modEmpty.setVisibility(shownMods.isEmpty() ? View.VISIBLE : View.GONE);
+        modAdapter.notifyDataSetChanged();
+    }
+
+    private final class ModAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return shownMods.size();
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return shownMods.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View reused, ViewGroup parent) {
+            View view = reused == null ? newModRow() : reused;
+            ModRow row = (ModRow) view.getTag();
+            ModInstaller.Info mod = shownMods.get(position);
+
+            String initial = mod.name.replaceAll("^\\s*(\\[[^\\]]*\\]\\s*)?", "");
+            if (initial.isEmpty()) initial = mod.name;
+            row.tile.setText(initial.substring(0, initial.offsetByCodePoints(0, 1)).toUpperCase(Locale.ROOT));
+            row.tile.setBackground(rounded(mod.enabled
+                    ? TILES[Math.floorMod(mod.name.hashCode(), TILES.length)] : RAISED, dp(12)));
+
+            row.name.setText(mod.name);
+            row.name.setTextColor(mod.enabled ? Color.WHITE : MUTED);
+            boolean problem = missing.containsKey(mod);
+            String author = mod.author == null ? "" : "by " + mod.author;
+            row.detail.setText(problem ? "\u26A0 Needs " + String.join(", ", missing.get(mod)) : author);
+            row.detail.setTextColor(problem ? GOLD : MUTED);
+
+            row.toggle.setOnCheckedChangeListener(null);
+            row.toggle.setChecked(mod.enabled);
+            row.toggle.jumpDrawablesToCurrentState();
+            row.toggle.setContentDescription("Enable " + mod.name);
+            row.toggle.setOnCheckedChangeListener((button, checked) -> setEnabled(mod, checked));
+
+            view.setOnClickListener(v -> showDetails(mod));
+            return view;
+        }
+
+        private View newModRow() {
+            LinearLayout view = new LinearLayout(MainActivity.this);
+            view.setGravity(Gravity.CENTER_VERTICAL);
+            view.setPadding(dp(10), dp(8), dp(6), dp(8));
+            view.setBackground(pressable(PANEL, dp(14)));
+
+            ModRow row = new ModRow();
+            row.tile = text("", 18, Color.WHITE);
+            row.tile.setGravity(Gravity.CENTER);
+            row.tile.setTypeface(null, Typeface.BOLD);
+            row.tile.setPadding(0, 0, 0, 0);
+            view.addView(row.tile, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
+            LinearLayout labels = vertical();
+            labels.setPadding(dp(12), 0, dp(8), 0);
+            row.name = text("", 15, Color.WHITE);
+            row.name.setSingleLine(true);
+            row.name.setEllipsize(TextUtils.TruncateAt.END);
+            row.name.setPadding(0, 0, 0, 0);
+            row.detail = text("", 12, MUTED);
+            row.detail.setSingleLine(true);
+            row.detail.setEllipsize(TextUtils.TruncateAt.END);
+            row.detail.setPadding(0, 0, 0, 0);
+            labels.addView(row.name);
+            labels.addView(row.detail);
+            view.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+
+            row.toggle = new Switch(MainActivity.this);
+            row.toggle.setMinimumHeight(dp(48));
+            row.toggle.setFocusable(false);
+            view.addView(row.toggle);
+
+            view.setTag(row);
+            return view;
+        }
+    }
+
+    private void showDetails(ModInstaller.Info mod) {
+        StringBuilder detail = new StringBuilder();
+        if (mod.version != null) detail.append("Version ").append(mod.version).append('\n');
+        if (mod.author != null) detail.append("By ").append(mod.author).append('\n');
+        if (mod.id != null) detail.append("ID ").append(mod.id).append('\n');
+        if (!mod.requires.isEmpty()) detail.append("\nNeeds:\n").append(String.join("\n", mod.requires)).append('\n');
+        if (missing.containsKey(mod)) {
+            detail.append("\nNot enabled or not installed:\n").append(String.join("\n", missing.get(mod)));
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(mod.name)
+                .setMessage(detail.toString().trim())
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Remove", (dialog, which) -> confirmRemove(mod))
+                .show();
     }
 
     private void setEnabled(ModInstaller.Info mod, boolean enabled) {
