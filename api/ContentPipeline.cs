@@ -152,11 +152,13 @@ namespace StardewModdingAPI
 
         private static void BeforeTreeData()
         {
+            Log.Write("Reading tree data");
             Refresh("the item list", () => AccessTools.Method(Game.Assembly.GetType("StardewValley.ItemRegistry", true), "ResetCache").Invoke(null, null));
         }
 
         private static Exception AfterTreeData(Exception __exception)
         {
+            Log.Write("Read tree data");
             if (__exception != null) Log.Once("The tree seed list is incomplete: " + __exception);
             return null;
         }
@@ -227,7 +229,10 @@ namespace StardewModdingAPI
                 var key = Key(name, code);
                 if (manager.Cache.TryGetValue(key, out var found) && found.Value is T cached && Usable(found.Value)) return cached;
 
+                var trail = Active ? name.Name + " [thread " + Environment.CurrentManagedThreadId + "]" : null;
+                if (trail != null) Log.Write("> " + trail);
                 var value = Active ? Build(name, typeof(T), () => raw()) : raw();
+                if (trail != null) Log.Write("< " + trail);
                 var result = (T)value;
                 manager.Cache[key] = new CachedAsset { Name = name.Name, Type = typeof(T), Language = code, Value = value };
                 if (Active) ModEvents.Shared.OnAssetReady(name);
