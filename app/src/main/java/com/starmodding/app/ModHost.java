@@ -92,6 +92,8 @@ final class ModHost {
                     new File(context.getExternalFilesDir(null), "Mods").getPath().getBytes(StandardCharsets.UTF_8));
             Files.write(new File(context.getCodeCacheDir(), "game-path.txt").toPath(),
                     new File(new File(context.getFilesDir(), "game"), game).getPath().getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(context.getCodeCacheDir(), "native-path.txt").toPath(),
+                    context.getApplicationInfo().nativeLibraryDir.getBytes(StandardCharsets.UTF_8));
             File host = extract(context, "StarHost.dll");
             System.loadLibrary("starhost");
             String library = context.getApplicationInfo().nativeLibraryDir + "/libstarhost.so";
