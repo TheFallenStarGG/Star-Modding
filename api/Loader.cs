@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.Loader;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using HarmonyLib;
@@ -51,6 +53,12 @@ namespace StardewModdingAPI
                 if (wanted.StartsWith("Microsoft.Xna.Framework")) wanted = "MonoGame.Framework";
                 return AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(assembly => assembly.GetName().Name == wanted)
                     ?? LoadBundled(wanted);
+            };
+            var natives = File.ReadAllText(Path.Combine(folder, "native-path.txt"));
+            AssemblyLoadContext.Default.ResolvingUnmanagedDll += (assembly, name) =>
+            {
+                var file = Path.Combine(natives, "lib" + name + ".so");
+                return File.Exists(file) && NativeLibrary.TryLoad(file, out var handle) ? handle : IntPtr.Zero;
             };
             Game.Assembly = Assembly.Load("StardewValley");
             Rewriter.Start(folder);
@@ -183,8 +191,8 @@ namespace StardewModdingAPI
             mod.Monitor = new Monitor(manifest.Name);
             mod.Helper = new Helper(folder, manifest.UniqueID, Path.Combine(mods, "..", "Data"));
             owners[type.Assembly] = mod;
-            mod.Entry(mod.Helper);
             Registry.Add(new ModInfo(manifest, mod, null));
+            mod.Entry(mod.Helper);
             Log.Write(manifest.Name + " loaded");
         }
     }
@@ -257,10 +265,13 @@ namespace StardewModdingAPI
 
     internal class ModInfo : IModInfo
     {
-        internal Mod Mod { get; }
+        public Mod Mod { get; }
+        public IContentPack ContentPack => Pack;
         internal IContentPack Pack { get; }
         public IManifest Manifest { get; }
         public bool IsContentPack => Pack != null;
+        public string DisplayName => Manifest.Name;
+        public string DirectoryPath => Pack?.DirectoryPath ?? Mod?.Helper.DirectoryPath;
 
         internal ModInfo(IManifest manifest, Mod mod, IContentPack pack)
         {
@@ -353,6 +364,7 @@ namespace StardewModdingAPI
         {
             ModID = id;
             DirectoryPath = folder;
+            keybinds = Path.GetFullPath(Path.Combine(dataRoot, "..", "Keybinds"));
             Translation = new TranslationHelper(id, folder);
             Data = new Framework.ModHelpers.DataHelper(id, folder, Path.Combine(dataRoot, id));
             Reflection = new ReflectionHelper(id);
@@ -362,6 +374,8 @@ namespace StardewModdingAPI
             ModContent = new ModContentHelper(id, folder);
             Multiplayer = new MultiplayerHelper(id);
         }
+
+        private readonly string keybinds;
 
         public string ModID { get; }
         public string DirectoryPath { get; }
@@ -381,12 +395,19 @@ namespace StardewModdingAPI
         {
             var config = Data.ReadJsonFile<TConfig>("config.json");
             if (config == null) WriteConfig(config = new TConfig());
+            else RecordKeybinds(config);
             return config;
         }
 
         public void WriteConfig<TConfig>(TConfig config) where TConfig : class, new()
         {
             Data.WriteJsonFile("config.json", config);
+            RecordKeybinds(config);
+        }
+
+        private void RecordKeybinds(object config)
+        {
+            KeybindReport.Record(keybinds, ModID, Loader.Find(ModID)?.Manifest.Name ?? ModID, config);
         }
 
         public IEnumerable<IModInfo> GetAll() => Loader.Registry.ToArray();
