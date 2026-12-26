@@ -251,6 +251,13 @@ namespace StardewModdingAPI
             return master != null && Game.Member(master, "currentLocation") != null;
         }
 
+        private static void Timed(string what, Action action)
+        {
+            var started = Environment.TickCount64;
+            action();
+            Log.Write(what + " took " + (Environment.TickCount64 - started) + " ms");
+        }
+
         private static void AfterUpdate()
         {
             try
@@ -267,10 +274,10 @@ namespace StardewModdingAPI
                     Try(StarInputState.Install, "key presses from mods");
                     Try(GuardEarlyRandom, "early random seeds");
                     Try(PcCodeView.Install, "PC code view");
-                    Loader.LoadMods();
+                    Timed("Loading mods", Loader.LoadMods);
                     ContentPipeline.Active = true;
-                    ModEvents.Shared.OnGameLaunched();
-                    Try(ContentPipeline.ApplyToLoaded, "already loaded assets");
+                    Timed("Starting mods", ModEvents.Shared.OnGameLaunched);
+                    Timed("Applying mod content", () => Try(ContentPipeline.ApplyToLoaded, "already loaded assets"));
                 }
                 CheckLocale();
                 var current = Game.Menu;
@@ -291,7 +298,7 @@ namespace StardewModdingAPI
                     if (ready)
                     {
                         LoadStages.Set(Enums.LoadStage.Loaded);
-                        ModEvents.Shared.OnSaveLoaded();
+                        Timed("Mods reacting to the loaded farm", ModEvents.Shared.OnSaveLoaded);
                     }
                     else
                     {
