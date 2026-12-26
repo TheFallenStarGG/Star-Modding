@@ -125,9 +125,15 @@ namespace StardewModdingAPI
         internal static Texture2D Load(string path)
         {
             var premultiplied = AlreadyPremultiplied();
+            var started = Environment.TickCount64;
             using var stream = File.OpenRead(path);
             var texture = Texture2D.FromStream(Device, stream);
-            if (premultiplied) return texture;
+            var decoded = Environment.TickCount64;
+            if (premultiplied)
+            {
+                Report(path, decoded - started, 0);
+                return texture;
+            }
             var pixels = Pixels(texture);
             for (var i = 0; i < pixels.Length; i++)
             {
@@ -135,10 +141,15 @@ namespace StardewModdingAPI
                 pixels[i] = new Color((byte)(pixel.R * pixel.A / 255), (byte)(pixel.G * pixel.A / 255), (byte)(pixel.B * pixel.A / 255), pixel.A);
             }
             texture.SetData(pixels);
+            Report(path, decoded - started, Environment.TickCount64 - decoded);
             return texture;
         }
 
-        // Android can store a texture in a buffer bigger than its image, so always name the area to read or write
+        private static void Report(string path, long decode, long convert)
+        {
+            if (decode + convert >= 200) Log.Write("Slow image " + Path.GetFileName(path) + ": " + decode + " ms reading, " + convert + " ms converting");
+        }
+
         internal static Color[] Pixels(Texture2D texture)
         {
             var pixels = new Color[texture.Width * texture.Height];
@@ -364,6 +375,18 @@ namespace StardewModdingAPI
         }
     }
 
+    internal class FileContentManager : ContentManager
+    {
+        internal FileContentManager(IServiceProvider serviceProvider, string rootDirectory) : base(serviceProvider, rootDirectory)
+        {
+        }
+
+        protected override Stream OpenStream(string assetName)
+        {
+            return File.OpenRead(Path.Combine(RootDirectory, assetName + ".xnb"));
+        }
+    }
+
     internal class ModContentHelper : IModContentHelper
     {
         private readonly string folder;
@@ -407,7 +430,7 @@ namespace StardewModdingAPI
             }
             else if (extension == ".xnb")
             {
-                xnb ??= new ContentManager(((ContentManager)Game.Read("content")).ServiceProvider, folder);
+                xnb ??= new FileContentManager(((ContentManager)Game.Read("content")).ServiceProvider, folder);
                 loaded = xnb.Load<TData>(Path.ChangeExtension(Path.GetRelativePath(folder, path), null));
             }
             else if (extension == ".tmx" || extension == ".tbin")
