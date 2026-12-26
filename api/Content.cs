@@ -1,4 +1,3 @@
-using System.Reflection;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -139,51 +138,18 @@ namespace StardewModdingAPI
             return texture;
         }
 
+        // Android can store a texture in a buffer bigger than its image, so always name the area to read or write
         internal static Color[] Pixels(Texture2D texture)
         {
-            var size = StoredSize(texture);
-            var stored = new Color[size.X * size.Y];
-            texture.GetData(stored);
-            if (size.X == texture.Width && size.Y == texture.Height) return stored;
             var pixels = new Color[texture.Width * texture.Height];
-            var width = Math.Min(size.X, texture.Width);
-            for (var y = 0; y < Math.Min(size.Y, texture.Height); y++) Array.Copy(stored, y * size.X, pixels, y * texture.Width, width);
+            texture.GetData(0, new Rectangle(0, 0, texture.Width, texture.Height), pixels, 0, pixels.Length);
             return pixels;
         }
 
-        private static int Side(Texture2D texture, string name, int fallback)
+        internal static void Copy(Texture2D source, Texture2D target)
         {
-            var type = typeof(Texture2D);
-            var value = type.GetProperty(name, Members)?.GetValue(texture) ?? type.GetField(name, Members)?.GetValue(texture);
-            return value is int side && side > 0 ? side : fallback;
-        }
-
-        private const BindingFlags Members = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-
-        internal static Point StoredSize(Texture2D texture) => new Point(Side(texture, "ActualWidth", texture.Width), Side(texture, "ActualHeight", texture.Height));
-
-        internal static string Describe(Texture2D texture)
-        {
-            var values = new List<string> { "Width=" + texture.Width, "Height=" + texture.Height, "Format=" + texture.Format };
-            for (var type = texture.GetType(); type != null && type != typeof(object); type = type.BaseType)
-            {
-                foreach (var field in type.GetFields(Members | BindingFlags.DeclaredOnly))
-                {
-                    if (field.FieldType == typeof(int) || field.FieldType == typeof(Point) || field.FieldType == typeof(Rectangle))
-                    {
-                        values.Add(field.Name + "=" + field.GetValue(texture));
-                    }
-                }
-            }
-            return string.Join(", ", values);
-        }
-
-        internal static void CopyStored(Texture2D source, Texture2D target)
-        {
-            var size = StoredSize(source);
-            var pixels = new Color[size.X * size.Y];
-            source.GetData(pixels);
-            target.SetData(pixels);
+            var pixels = Pixels(source);
+            target.SetData(0, new Rectangle(0, 0, target.Width, target.Height), pixels, 0, pixels.Length);
         }
 
         internal static Texture2D Create(int width, int height) => new Texture2D(Device, width, height);
