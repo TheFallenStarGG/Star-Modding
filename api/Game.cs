@@ -239,6 +239,17 @@ namespace StardewModdingAPI
             return null;
         }
 
+        private static int settling;
+
+        private static bool Settled()
+        {
+            settling++;
+            if (settling > 600) return true;
+            if (settling <= 5 || Game.Read("currentLocation") == null) return false;
+            var master = Game.Read("MasterPlayer");
+            return master != null && Game.Member(master, "currentLocation") != null;
+        }
+
         private static void AfterUpdate()
         {
             try
@@ -269,6 +280,8 @@ namespace StardewModdingAPI
                     ModEvents.Shared.OnMenuChanged(previous, current);
                 }
                 var ready = Context.IsWorldReady;
+                if (!ready) settling = 0;
+                else if (!world && !Settled()) ready = false;
                 if (ready != world)
                 {
                     world = ready;
