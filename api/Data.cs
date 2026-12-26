@@ -61,6 +61,12 @@ namespace StardewModdingAPI
         private readonly string id;
         private readonly string folder;
         private readonly string global;
+        private readonly JsonAccess JsonHelper = new JsonAccess();
+
+        private sealed class JsonAccess
+        {
+            public Newtonsoft.Json.JsonSerializerSettings JsonSettings => ModJson.Settings;
+        }
 
         internal DataHelper(string id, string folder, string global)
         {
