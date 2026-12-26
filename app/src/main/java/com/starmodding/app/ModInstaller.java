@@ -100,6 +100,7 @@ final class ModInstaller {
         File folder;
         String name, version, author;
         boolean enabled;
+        boolean code;
         String id;
         final List<String> requires = new ArrayList<>();
     }
@@ -122,6 +123,7 @@ final class ModInstaller {
                     info.version = field(json, "Version");
                     info.author = field(json, "Author");
                     info.id = field(json, "UniqueID");
+                    info.code = field(json, "EntryDll") != null;
                     requirements(json, info.requires);
                 } catch (IOException | JSONException e) {
                     info.name += " (unreadable manifest)";
@@ -160,7 +162,34 @@ final class ModInstaller {
         copy(in, bytes);
         String text = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
         if (text.startsWith("\uFEFF")) text = text.substring(1);
-        return new JSONObject(text);
+        return new JSONObject(clean(text));
+    }
+
+    private static String clean(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        int comma = -1;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '"' || c == '\'') {
+                int end = i + 1;
+                while (end < text.length() && text.charAt(end) != c) end += text.charAt(end) == '\\' ? 2 : 1;
+                end = Math.min(end, text.length() - 1);
+                out.append(text, i, end + 1);
+                i = end;
+                comma = -1;
+            } else if (text.startsWith("//", i)) {
+                while (i + 1 < text.length() && text.charAt(i + 1) != '\n') i++;
+            } else if (text.startsWith("/*", i)) {
+                int end = text.indexOf("*/", i + 2);
+                i = end < 0 ? text.length() : end + 1;
+            } else {
+                if ((c == '}' || c == ']') && comma >= 0) out.setCharAt(comma, ' ');
+                if (c == ',') comma = out.length();
+                else if (!Character.isWhitespace(c)) comma = -1;
+                out.append(c);
+            }
+        }
+        return out.toString();
     }
 
     private static String field(JSONObject json, String wanted) {
@@ -192,6 +221,27 @@ final class ModInstaller {
                 copy(in, out);
             }
         }
+    }
+
+    static List<String> keybinds(File file) throws IOException, JSONException {
+        List<String> lines = new ArrayList<>();
+        try (InputStream in = new FileInputStream(file)) {
+            JSONArray binds = parse(in).getJSONArray("binds");
+            for (int i = 0; i < binds.length(); i++) {
+                JSONObject bind = binds.getJSONObject(i);
+                lines.add(bind.getString("setting") + ":  " + bind.getString("keys"));
+            }
+        }
+        return lines;
+    }
+
+    static boolean usesMicrophone(File folder) {
+        File[] children = folder.listFiles();
+        if (children == null) return folder.getName().equalsIgnoreCase("PortAudioSharp.dll");
+        for (File child : children) {
+            if (usesMicrophone(child)) return true;
+        }
+        return false;
     }
 
     static void delete(File file) {
