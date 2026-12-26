@@ -133,6 +133,32 @@ namespace StardewModdingAPI
             var create = AccessTools.DeclaredMethod(main, "CreateContentManager")
                 ?? throw new MissingMethodException("StardewValley.Game1", "CreateContentManager");
             harmony.Patch(create, postfix: new HarmonyMethod(AccessTools.Method(typeof(ContentPipeline), nameof(AfterCreate))));
+            PatchTreeData(harmony);
+        }
+
+        private static void PatchTreeData(Harmony harmony)
+        {
+            var tree = Game.Assembly.GetType("StardewValley.TerrainFeatures.Tree", true);
+            var load = AccessTools.DeclaredMethod(tree, "_LoadWildTreeData");
+            if (load == null)
+            {
+                Log.Once("Could not find the tree data loader, so it was not protected");
+                return;
+            }
+            harmony.Patch(load,
+                prefix: new HarmonyMethod(AccessTools.Method(typeof(ContentPipeline), nameof(BeforeTreeData))),
+                finalizer: new HarmonyMethod(AccessTools.Method(typeof(ContentPipeline), nameof(AfterTreeData))));
+        }
+
+        private static void BeforeTreeData()
+        {
+            Refresh("the item list", () => AccessTools.Method(Game.Assembly.GetType("StardewValley.ItemRegistry", true), "ResetCache").Invoke(null, null));
+        }
+
+        private static Exception AfterTreeData(Exception __exception)
+        {
+            if (__exception != null) Log.Once("The tree seed list is incomplete: " + __exception);
+            return null;
         }
 
         private static void AfterCreate(IServiceProvider __0, string __1, ref LocalizedContentManager __result)
@@ -319,7 +345,6 @@ namespace StardewModdingAPI
             "Data/Objects", "Data/Pants", "Data/Shirts", "Data/Tools", "Data/Trinkets", "Data/Weapons"
         };
 
-        /// <summary>Refresh what the game derived from assets which just changed.</summary>
         private static void Propagate(HashSet<IAssetName> names)
         {
             bool Changed(string asset) => names.Any(name => name.IsEquivalentTo(asset));
@@ -327,7 +352,6 @@ namespace StardewModdingAPI
             var items = ItemData.Any(Changed);
             if (items) Refresh("the item list", () => AccessTools.Method(Game.Assembly.GetType("StardewValley.ItemRegistry", true), "ResetCache").Invoke(null, null));
 
-            // the tree seed lookup is built from both the tree data and the item list
             if (items || Changed("Data/WildTrees"))
             {
                 Refresh("tree data", () =>
@@ -338,7 +362,6 @@ namespace StardewModdingAPI
                 });
             }
 
-            // the game draws tools from its own copy of this sheet
             if (Changed("TileSheets/tools"))
             {
                 Refresh("the tool sprites", () => AccessTools.Method(Game.Assembly.GetType("StardewValley.Game1", true), "ResetToolSpriteSheet").Invoke(null, null));
