@@ -12,17 +12,13 @@ namespace StardewModdingAPI.Framework
 
         internal static object Load(string path)
         {
-            Log.Write("Reading map " + Path.GetFileName(path));
             var manager = Reach.Path(Reach.Find("xTile.Format.FormatManager"), "Instance");
             if (path.EndsWith(".tmx", StringComparison.OrdinalIgnoreCase) && Reach.Call<object>(manager, "GetMapFormatByExtension", "tmx") == null)
             {
-                Log.Write("Setting up TMX support");
                 var type = TmxFormat();
                 Reach.Call(manager, "RegisterMapFormat", Activator.CreateInstance(type, 16, 16, 4, 4));
             }
-            var map = Reach.Call<object>(manager, "LoadMap", path);
-            Log.Write("Read map " + Path.GetFileName(path));
-            return map;
+            return Reach.Call<object>(manager, "LoadMap", path);
         }
 
         private static Type TmxFormat()
