@@ -134,10 +134,11 @@ namespace StardewModdingAPI
             if (creating) ModEvents.Shared.OnSaveCreating();
             else
             {
-                if (Context.IsWorldReady) ModEvents.Shared.OnDayEnding();
+                if (Context.IsWorldReady && !Night.DayEnded) ModEvents.Shared.OnDayEnding();
                 ModEvents.Shared.OnSaving();
             }
             while (save.MoveNext()) yield return save.Current;
+            Night.Reset();
             if (creating)
             {
                 LoadStages.SaveFileCreated();
@@ -294,6 +295,7 @@ namespace StardewModdingAPI
                     }
                     else
                     {
+                        Night.Reset();
                         LoadStages.WorldClosed();
                         ModEvents.Shared.OnReturnedToTitle();
                     }
@@ -301,7 +303,7 @@ namespace StardewModdingAPI
                 if (ready)
                 {
                     var today = Game.Get<int>("dayOfMonth");
-                    if (today != day)
+                    if (today != day && !(Night.Saving && Context.IsMainPlayer))
                     {
                         day = today;
                         ModEvents.Shared.OnDayStarted();
