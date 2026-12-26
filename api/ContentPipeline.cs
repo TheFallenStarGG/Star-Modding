@@ -9,6 +9,8 @@ using Microsoft.Xna.Framework.Graphics;
 using StardewModdingAPI.Events;
 using StardewValley;
 
+using StardewModdingAPI.Framework.Content;
+
 namespace StardewModdingAPI
 {
     public enum ContentSource { GameContent, ModFolder }
