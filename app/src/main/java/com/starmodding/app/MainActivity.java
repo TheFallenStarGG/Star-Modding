@@ -303,7 +303,9 @@ public class MainActivity extends Activity {
         modEmpty.setGravity(Gravity.CENTER);
         page.addView(modEmpty, margin(24));
 
-        page.addView(list(modAdapter), new LinearLayout.LayoutParams(-1, 0, 1));
+        ListView modList = list(modAdapter);
+        modList.setFastScrollEnabled(false);
+        page.addView(modList, new LinearLayout.LayoutParams(-1, 0, 1));
         return page;
     }
 
