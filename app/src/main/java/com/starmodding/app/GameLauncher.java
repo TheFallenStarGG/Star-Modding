@@ -87,8 +87,14 @@ public class GameLauncher extends AppComponentFactory {
             public void onActivityStarted(Activity a) {
             }
 
+            private LoadingScreen loading;
+            private boolean shown;
+
             @Override
             public void onActivityResumed(Activity a) {
+                if (shown || !a.getClass().getName().equals(main)) return;
+                shown = true;
+                loading = LoadingScreen.show(a);
             }
 
             @Override
@@ -106,6 +112,7 @@ public class GameLauncher extends AppComponentFactory {
 
             @Override
             public void onActivityDestroyed(Activity a) {
+                if (loading != null && a.getClass().getName().equals(main)) loading.close();
             }
         });
 
@@ -150,6 +157,7 @@ public class GameLauncher extends AppComponentFactory {
                 return this;
             }
         });
+        LoadingScreen.statusFile(application).delete();
         ModHost.start(application, game);
         Backup.schedule(application);
         return (Activity) code.loadClass(main).newInstance();
