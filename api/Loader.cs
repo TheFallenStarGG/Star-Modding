@@ -42,6 +42,28 @@ namespace StardewModdingAPI
         private static string natives;
         private static readonly HashSet<AssemblyLoadContext> contexts = new HashSet<AssemblyLoadContext>();
 
+        private static string status;
+
+        // read by the loading screen
+        internal static void Status(string text, int done = 0, int total = 0)
+        {
+            Save(done + "|" + total + "|" + text);
+        }
+
+        internal static void Finished() => Save("done");
+
+        private static void Save(string text)
+        {
+            try
+            {
+                File.WriteAllText(status, text);
+            }
+            catch (Exception e)
+            {
+                Log.Once("Loading screen update failed: " + e.Message);
+            }
+        }
+
         private static IntPtr LoadNative(Assembly assembly, string name)
         {
             var file = Path.Combine(natives, "lib" + name + ".so");
@@ -66,6 +88,8 @@ namespace StardewModdingAPI
             Game.Assembly = Assembly.Load("StardewValley");
             Rewriter.Start(folder);
             Hooks.Install(new Harmony("StarModding.Loader"));
+            status = Path.Combine(folder, "loading.txt");
+            Status("Starting the game");
             CommandQueue.Watch(folder);
         }
 
@@ -99,10 +123,10 @@ namespace StardewModdingAPI
             return Registry.FirstOrDefault(info => string.Equals(info.Manifest.UniqueID, id, StringComparison.OrdinalIgnoreCase));
         }
 
-        internal static void LoadMods()
+        internal static IEnumerable<object> LoadMods()
         {
             Log.Write("Loading mods");
-            if (!Directory.Exists(mods)) return;
+            if (!Directory.Exists(mods)) yield break;
             var found = new List<(string Folder, Manifest Manifest)>();
             foreach (var folder in Directory.GetDirectories(mods).OrderBy(path => path))
             {
@@ -121,6 +145,7 @@ namespace StardewModdingAPI
                 Registry.Add(new ModInfo(entry.Manifest, null, new ContentPack(entry.Folder, entry.Manifest)));
             }
 
+            var order = new List<(string Folder, Manifest Manifest)>();
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             void Visit((string Folder, Manifest Manifest) entry)
             {
@@ -132,10 +157,22 @@ namespace StardewModdingAPI
                         Visit(other);
                     }
                 }
-                TryLoad(entry.Folder, entry.Manifest);
+                order.Add(entry);
             }
 
             foreach (var entry in found.Where(entry => entry.Manifest.ContentPackFor == null)) Visit(entry);
+
+            // one mod per frame, so Android can deliver input in between
+            var done = 0;
+            foreach (var entry in order)
+            {
+                Status("Loading " + entry.Manifest.Name + " (" + (done + 1) + " of " + order.Count + ")", done++, order.Count);
+                yield return null;
+                var started = Environment.TickCount64;
+                TryLoad(entry.Folder, entry.Manifest);
+                var taken = Environment.TickCount64 - started;
+                if (taken >= 1000) Log.Write("Slow mod " + entry.Manifest.Name + ": " + taken + " ms");
+            }
 
             foreach (var pack in Registry.Where(info => info.Pack != null))
             {
