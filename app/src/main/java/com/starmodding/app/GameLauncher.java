@@ -158,6 +158,7 @@ public class GameLauncher extends AppComponentFactory {
             }
         });
         LoadingScreen.statusFile(application).delete();
+        LoadingScreen.readyFile(application).delete();
         ModHost.start(application, game);
         Backup.schedule(application);
         return (Activity) code.loadClass(main).newInstance();
