@@ -163,6 +163,9 @@ namespace StardewModdingAPI
 
         private static IEnumerable<object> Startup()
         {
+            // nothing slow may run until the loading screen has taken over input
+            var waiting = Environment.TickCount64;
+            while (!Loader.ScreenReady && Environment.TickCount64 - waiting < 3000) yield return null;
             var started = Environment.TickCount64;
             foreach (var step in Loader.LoadMods()) yield return step;
             Log.Write("Loading mods took " + (Environment.TickCount64 - started) + " ms");
