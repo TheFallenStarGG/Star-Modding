@@ -52,6 +52,8 @@ namespace StardewModdingAPI
 
         internal static void Finished() => Save("done");
 
+        internal static bool ScreenReady => File.Exists(Path.Combine(Path.GetDirectoryName(status), "screen-ready.txt"));
+
         private static void Save(string text)
         {
             try
