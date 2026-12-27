@@ -69,6 +69,7 @@ namespace StardewModdingAPI
         internal static bool Launched { get; private set; }
         internal static bool Drawing { get; private set; }
         private static object menu;
+        private static IEnumerator<object> loading;
         private static bool world;
         private static int day;
         private static int depth;
@@ -160,9 +161,39 @@ namespace StardewModdingAPI
             }
         }
 
-        private static void BeforeUpdate()
+        private static IEnumerable<object> Startup()
         {
-            if (!Launched) return;
+            var started = Environment.TickCount64;
+            foreach (var step in Loader.LoadMods()) yield return step;
+            Log.Write("Loading mods took " + (Environment.TickCount64 - started) + " ms");
+            ContentPipeline.Active = true;
+            Loader.Status("Starting mods");
+            yield return null;
+            Timed("Starting mods", ModEvents.Shared.OnGameLaunched);
+            Loader.Status("Applying mod content");
+            yield return null;
+            Timed("Applying mod content", () => Try(ContentPipeline.ApplyToLoaded, "already loaded assets"));
+        }
+
+        private static void LoadNext()
+        {
+            try
+            {
+                if (loading.MoveNext()) return;
+            }
+            catch (Exception e)
+            {
+                Log.Write("Loading mods failed: " + e);
+            }
+            loading = null;
+            Loader.Finished();
+        }
+
+        // returning false holds the game still until the mods are ready
+        private static bool BeforeUpdate()
+        {
+            if (loading != null) return false;
+            if (!Launched) return true;
             try
             {
                 InputState.Update();
@@ -174,6 +205,7 @@ namespace StardewModdingAPI
             {
                 Log.Once("Update prefix failed: " + e);
             }
+            return true;
         }
 
         private static void CheckLocale()
@@ -262,6 +294,11 @@ namespace StardewModdingAPI
         {
             try
             {
+                if (loading != null)
+                {
+                    LoadNext();
+                    return;
+                }
                 if (!Launched)
                 {
                     if (Game.Read("player") == null) return;
@@ -274,10 +311,8 @@ namespace StardewModdingAPI
                     Try(StarInputState.Install, "key presses from mods");
                     Try(GuardEarlyRandom, "early random seeds");
                     Try(PcCodeView.Install, "PC code view");
-                    Timed("Loading mods", Loader.LoadMods);
-                    ContentPipeline.Active = true;
-                    Timed("Starting mods", ModEvents.Shared.OnGameLaunched);
-                    Timed("Applying mod content", () => Try(ContentPipeline.ApplyToLoaded, "already loaded assets"));
+                    loading = Startup().GetEnumerator();
+                    return;
                 }
                 CheckLocale();
                 var current = Game.Menu;
@@ -341,16 +376,23 @@ namespace StardewModdingAPI
         private static void BeforeDraw()
         {
             Drawing = true;
-            ModEvents.Shared.OnRendering();
+            if (loading == null) ModEvents.Shared.OnRendering();
         }
 
         private static void AfterDraw() => Drawing = false;
-        private static void BeforeHud() => ModEvents.Shared.OnRenderingHud();
-        private static void AfterHud() => ModEvents.Shared.OnRenderedHud();
+        private static void BeforeHud()
+        {
+            if (loading == null) ModEvents.Shared.OnRenderingHud();
+        }
+
+        private static void AfterHud()
+        {
+            if (loading == null) ModEvents.Shared.OnRenderedHud();
+        }
 
         private static void BeforeMenu(object __instance, out bool __state)
         {
-            __state = ReferenceEquals(__instance, Game.Menu);
+            __state = loading == null && ReferenceEquals(__instance, Game.Menu);
             if (__state && depth++ == 0) ModEvents.Shared.OnRenderingActiveMenu();
         }
 
