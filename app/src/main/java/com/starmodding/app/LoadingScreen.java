@@ -6,13 +6,17 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.window.OnBackInvokedDispatcher;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -31,6 +35,11 @@ final class LoadingScreen {
 
     static File statusFile(Context context) {
         return new File(context.getCodeCacheDir(), "loading.txt");
+    }
+
+    // tells the loader that input has moved over here and it can start on the mods
+    static File readyFile(Context context) {
+        return new File(context.getCodeCacheDir(), "screen-ready.txt");
     }
 
     private final Activity activity;
@@ -72,9 +81,8 @@ final class LoadingScreen {
     private void start(View decor) {
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(-1, -1,
                 WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
-                // not focusable: moving focus would send an event to the busy game window
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                // focusable, so Back and other keys come here and never wait on the game's thread
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                         | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.OPAQUE);
@@ -85,10 +93,33 @@ final class LoadingScreen {
         handler = new Handler(thread.getLooper());
         handler.post(() -> {
             root = build();
+            root.setFocusableInTouchMode(true);
+            root.setOnKeyListener((view, code, event) -> true);
+            root.getViewTreeObserver().addOnWindowFocusChangeListener(focused -> {
+                if (focused) ready();
+            });
             windows.addView(root, params);
+            root.requestFocus();
+            if (Build.VERSION.SDK_INT >= 33) {
+                OnBackInvokedDispatcher back = root.findOnBackInvokedDispatcher();
+                if (back != null) {
+                    back.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> {
+                    });
+                }
+            }
+            WindowInsetsController bars = root.getWindowInsetsController();
+            if (bars != null) bars.hide(WindowInsets.Type.systemBars());
             started = changed = SystemClock.elapsedRealtime();
             refresh();
         });
+    }
+
+    private void ready() {
+        try {
+            Files.write(readyFile(activity.getApplication()).toPath(), new byte[0]);
+        } catch (IOException ignored) {
+            // the loader stops waiting after a few seconds
+        }
     }
 
     void close() {
