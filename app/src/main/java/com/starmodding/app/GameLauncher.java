@@ -40,6 +40,7 @@ public class GameLauncher extends AppComponentFactory {
     public Activity instantiateActivity(ClassLoader loader, String name, Intent intent)
             throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         if (!ACTIVITY.equals(name)) return super.instantiateActivity(loader, name, intent);
+        SessionLog.start(application);
         catchCrashes(application);
         try {
             return load(intent.getStringExtra("game"));
