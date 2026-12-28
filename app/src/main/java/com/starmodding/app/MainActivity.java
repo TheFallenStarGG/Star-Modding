@@ -359,9 +359,7 @@ public class MainActivity extends Activity {
                     if (parts.length == 5) rows.add(parts);
                 }
             } catch (IOException ignored) {
-                // no file until the game has loaded mods once
             }
-            // problems first, then the slowest
             rows.sort((a, b) -> {
                 int order = Integer.compare(rank(a[0]), rank(b[0]));
                 return order != 0 ? order : Long.compare(Long.parseLong(b[1]), Long.parseLong(a[1]));
@@ -424,6 +422,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Log copied", Toast.LENGTH_SHORT).show();
         }), copy);
         logCard.addView(logButtons, spaced());
+        logCard.addView(button("Download full log (.txt)", TEAL, v -> downloadLog()), spaced());
         logCard.addView(crashText);
 
         LinearLayout toolsCard = card(column, null);
@@ -880,6 +879,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         updater.resume();
+        worker.execute(() -> SessionLog.catchUp(getApplicationContext()));
         worker.execute(this::backUp);
         showMods();
         showResults();
@@ -953,6 +953,19 @@ public class MainActivity extends Activity {
         crashText.setText(out.length() == 0 ? "Nothing logged yet" : out.substring(Math.max(0, out.length() - 100000)));
         crashNotice.setVisibility(crashed ? View.VISIBLE : View.GONE);
         if (crashed) crashText.setVisibility(View.VISIBLE);
+    }
+
+    private void downloadLog() {
+        worker.execute(() -> {
+            String message;
+            try {
+                message = "Saved to Download/StarModding/" + SessionLog.export(getApplicationContext());
+            } catch (IOException | RuntimeException e) {
+                message = "Download failed: " + e.getMessage();
+            }
+            String result = message;
+            runOnUiThread(() -> Toast.makeText(this, result, Toast.LENGTH_LONG).show());
+        });
     }
 
     private void exportGameFiles() {
@@ -1041,7 +1054,6 @@ public class MainActivity extends Activity {
         return new File(getCacheDir(), "folder-import");
     }
 
-    // copy first and ask second, so nothing changes if the folder can't be read
     private void readFolder(Uri tree) {
         resultText.setVisibility(View.VISIBLE);
         resultText.setText("Reading the folder...");
@@ -1115,7 +1127,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    // each entry is the document id, the name, and "folder" for folders
     private List<String[]> children(Uri tree, String id) throws IOException {
         Uri list = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
         String[] columns = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE};
