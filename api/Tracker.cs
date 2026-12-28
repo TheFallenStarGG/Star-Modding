@@ -34,7 +34,7 @@ namespace StardewModdingAPI
         private static int[] levels;
         private static int next;
         private static int age;
-        private static PropertyInfo stack;
+        private static Func<Item, int> stack;
 
         private static ModEvents Events => ModEvents.Shared;
 
@@ -84,18 +84,21 @@ namespace StardewModdingAPI
 
             if (Events.WantsInventory)
             {
-                var now = Stacks(Game.Member(current, "Items"));
-                if (inventory != null && Compare(inventory, now, out var added, out var removed, out var changed))
+                if (inventory == null || !Same(inventory, Game.Member(current, "Items")))
                 {
-                    Events.OnInventoryChanged(new InventoryChangedEventArgs
+                    var now = Stacks(Game.Member(current, "Items"));
+                    if (inventory != null && Compare(inventory, now, out var added, out var removed, out var changed))
                     {
-                        Player = (Farmer)current,
-                        Added = added,
-                        Removed = removed,
-                        QuantityChanged = changed
-                    });
+                        Events.OnInventoryChanged(new InventoryChangedEventArgs
+                        {
+                            Player = (Farmer)current,
+                            Added = added,
+                            Removed = removed,
+                            QuantityChanged = changed
+                        });
+                    }
+                    inventory = now;
                 }
-                inventory = now;
             }
             else inventory = null;
 
@@ -118,13 +121,32 @@ namespace StardewModdingAPI
             else levels = null;
         }
 
+        private static int StackOf(Item item)
+        {
+            stack ??= (Func<Item, int>)Delegate.CreateDelegate(typeof(Func<Item, int>),
+                AccessTools.Property(Game.Assembly.GetType("StardewValley.Item", true), "Stack").GetGetMethod());
+            return stack(item);
+        }
+
+        // most frames nothing changed, so find that out without building anything
+        private static bool Same(Dictionary<object, int> before, object items)
+        {
+            var count = 0;
+            foreach (var item in ((IEnumerable)items).Cast<Item>())
+            {
+                if (item == null) continue;
+                if (!before.TryGetValue(item, out var size) || size != StackOf(item)) return false;
+                count++;
+            }
+            return count == before.Count;
+        }
+
         private static Dictionary<object, int> Stacks(object items)
         {
-            stack ??= AccessTools.Property(Game.Assembly.GetType("StardewValley.Item", true), "Stack");
             var result = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
             foreach (object item in (IEnumerable)items)
             {
-                if (item != null) result[item] = (int)stack.GetValue(item);
+                if (item != null) result[item] = StackOf((Item)item);
             }
             return result;
         }
@@ -236,13 +258,12 @@ namespace StardewModdingAPI
                 state.Lists.Remove(name);
                 return;
             }
+            var entries = read().Cast<T>();
+            var known = state.Lists.TryGetValue(name, out var stored);
+            if (known && Unchanged((Dictionary<object, T>)stored, entries, key)) return;
             var now = new Dictionary<object, T>(ReferenceEqualityComparer.Instance);
-            foreach (object item in read())
-            {
-                var entry = (T)item;
-                now[key(entry)] = entry;
-            }
-            if (state.Lists.TryGetValue(name, out var stored))
+            foreach (var entry in entries) now[key(entry)] = entry;
+            if (known)
             {
                 var before = (Dictionary<object, T>)stored;
                 var added = now.Where(pair => !before.ContainsKey(pair.Key)).Select(pair => pair.Value).ToArray();
@@ -250,6 +271,17 @@ namespace StardewModdingAPI
                 if (added.Length > 0 || removed.Length > 0) raise(added, removed);
             }
             state.Lists[name] = now;
+        }
+
+        private static bool Unchanged<T>(Dictionary<object, T> before, IEnumerable<T> entries, Func<T, object> key)
+        {
+            var count = 0;
+            foreach (var entry in entries)
+            {
+                if (!before.ContainsKey(key(entry))) return false;
+                count++;
+            }
+            return count == before.Count;
         }
 
         private static void Scan(object place, object here)
@@ -293,11 +325,13 @@ namespace StardewModdingAPI
         private static void ScanChests(State state, object place, GameLocation spot)
         {
             var type = Game.Assembly.GetType("StardewValley.Objects.Chest", true);
-            foreach (object pair in Pairs(place, "objects"))
+            foreach (var pair in Pairs(place, "objects").Cast<KeyValuePair<Vector2, SObject>>())
             {
-                var chest = Game.Member(pair, "Value");
+                object chest = pair.Value;
                 if (!type.IsInstanceOfType(chest)) continue;
-                var now = Stacks(Game.Member(chest, "Items"));
+                var items = Game.Member(chest, "Items");
+                if (state.Chests.TryGetValue(chest, out var last) && Same(last, items)) continue;
+                var now = Stacks(items);
                 if (state.Chests.TryGetValue(chest, out var before) && Compare(before, now, out var added, out var removed, out var changed))
                 {
                     Events.OnChestInventoryChanged(new ChestInventoryChangedEventArgs
