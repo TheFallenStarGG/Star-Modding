@@ -285,6 +285,9 @@ public class MainActivity extends Activity {
         page.addView(button("Use a mods folder on this phone", PANEL,
                 v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER)), margin(8));
 
+        page.addView(button("Nexus Mods (testing)", PANEL,
+                v -> startActivity(new Intent(this, NexusActivity.class))), margin(8));
+
         resultText = text("", 13, MUTED);
         resultText.setMaxLines(4);
         resultText.setVisibility(View.GONE);
