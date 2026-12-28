@@ -24,14 +24,32 @@ namespace StardewModdingAPI
         private static readonly object gate = new object();
         internal static bool Verbose;
 
+        private static StreamWriter session;
+
+        internal static void Open(string folder)
+        {
+            var stream = new FileStream(System.IO.Path.Combine(folder, "session-mods.txt"), FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+            session = new StreamWriter(stream) { AutoFlush = true };
+        }
+
+        internal static void Full(string text)
+        {
+            lock (gate) session?.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff") + " " + text);
+        }
+
+        internal static void FullOnce(string text)
+        {
+            if (seen.Add(text)) Full(text);
+        }
+
         internal static void Write(string text)
         {
             Capture?.Add(text);
+            Full(text);
             if (lines++ >= 5000) return;
             lock (gate) File.AppendAllText(Path, text.Substring(0, Math.Min(text.Length, 900)) + "\n");
         }
 
-        // collects what one thread logs, for the Results tab and the rewrite cache
         [ThreadStatic] internal static List<string> Capture;
 
         internal static void Once(string text)
@@ -48,7 +66,6 @@ namespace StardewModdingAPI
 
         private static string status;
 
-        // read by the loading screen
         internal static void Status(string text, int done = 0, int total = 0)
         {
             Save(done + "|" + total + "|" + text);
@@ -79,6 +96,7 @@ namespace StardewModdingAPI
         public static void Start(string folder)
         {
             Log.Path = Path.Combine(folder, "mods.txt");
+            Log.Open(folder);
             File.WriteAllText(Log.Path, "Waiting for the game to load mods\n");
             Log.Verbose = File.Exists(Path.Combine(folder, "verbose.txt"));
             mods = File.ReadAllText(Path.Combine(folder, "mods-path.txt"));
@@ -131,7 +149,6 @@ namespace StardewModdingAPI
             {
                 var cache = Path.Combine(Path.GetDirectoryName(Log.Path), "rewritten");
                 Directory.CreateDirectory(cache);
-                // a new loader or game build changes the key, so old results are never reused
                 var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))
                     + "-" + typeof(Loader).Module.ModuleVersionId.ToString("N")
                     + "-" + Game.Assembly.ManifestModule.ModuleVersionId.ToString("N");
@@ -182,7 +199,6 @@ namespace StardewModdingAPI
 
         private static string Results => Path.Combine(Path.GetDirectoryName(Log.Path), "results.txt");
 
-        // one line per mod: state, total ms, rewrite ms, name, notes
         private static void Record(string state, long total, long rewrite, string name, IEnumerable<string> notes)
         {
             try
@@ -247,7 +263,6 @@ namespace StardewModdingAPI
 
             foreach (var entry in found.Where(entry => entry.Manifest.ContentPackFor == null)) Visit(entry);
 
-            // one mod per frame, so Android can deliver input in between
             var done = 0;
             foreach (var entry in order)
             {
@@ -257,7 +272,6 @@ namespace StardewModdingAPI
                 var notes = new List<string>();
                 var loaded = false;
                 long rewriting = 0;
-                // on its own thread, so the game's thread stays free however long the mod takes
                 var worker = new System.Threading.Thread(() =>
                 {
                     Log.Capture = notes;
@@ -494,11 +508,13 @@ namespace StardewModdingAPI
         public void Log(string message, LogLevel level = LogLevel.Trace)
         {
             if (level >= LogLevel.Info || IsVerbose) StardewModdingAPI.Log.Write("[" + name + "] " + message);
+            else StardewModdingAPI.Log.Full("[" + name + "] " + level + ": " + message);
         }
 
         public void LogOnce(string message, LogLevel level = LogLevel.Trace)
         {
             if (level >= LogLevel.Info || IsVerbose) StardewModdingAPI.Log.Once("[" + name + "] " + message);
+            else StardewModdingAPI.Log.FullOnce("[" + name + "] " + level + ": " + message);
         }
 
         public void VerboseLog(string message)
