@@ -1,5 +1,10 @@
 package com.starmodding.app;
 
+import java.nio.file.StandardCopyOption;
+import java.io.InputStream;
+import android.provider.DocumentsContract.Document;
+import android.provider.DocumentsContract;
+import android.database.Cursor;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipboardManager;
@@ -83,6 +88,7 @@ public class MainActivity extends Activity {
     private static final int KEYS = 2;
     private static final int MORE = 4;
     private static final int RESULTS = 3;
+    private static final int PICK_FOLDER = 4201;
 
     private static final int ALL = 0;
     private static final int ON = 1;
@@ -276,6 +282,8 @@ public class MainActivity extends Activity {
         add.setPadding(dp(18), 0, dp(18), 0);
         top.addView(add, new LinearLayout.LayoutParams(-2, -2));
         page.addView(top);
+        page.addView(button("Use a mods folder on this phone", PANEL,
+                v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER)), margin(8));
 
         resultText = text("", 13, MUTED);
         resultText.setMaxLines(4);
@@ -992,6 +1000,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_FOLDER) {
+            if (result == RESULT_OK && data != null) readFolder(data.getData());
+            return;
+        }
         if (request != PICK_MODS || result != RESULT_OK || data == null) return;
 
         List<Uri> uris = new ArrayList<>();
@@ -1023,6 +1035,99 @@ public class MainActivity extends Activity {
                 showMods();
             });
         });
+    }
+
+    private File folderStaging() {
+        return new File(getCacheDir(), "folder-import");
+    }
+
+    // copy first and ask second, so nothing changes if the folder can't be read
+    private void readFolder(Uri tree) {
+        resultText.setVisibility(View.VISIBLE);
+        resultText.setText("Reading the folder...");
+        worker.execute(() -> {
+            List<File> found = new ArrayList<>();
+            try {
+                ModInstaller.delete(folderStaging());
+                findMods(tree, DocumentsContract.getTreeDocumentId(tree), 0, found);
+                if (found.isEmpty()) throw new IOException("No folders with a manifest.json in there");
+            } catch (Exception e) {
+                runOnUiThread(() -> resultText.setText("Could not use that folder: " + e.getMessage()));
+                return;
+            }
+            runOnUiThread(() -> new AlertDialog.Builder(this)
+                    .setTitle("Use these " + found.size() + " mods?")
+                    .setMessage("They will be turned on and all your other mods turned off.")
+                    .setPositiveButton("Use them", (dialog, which) -> useFolder(found))
+                    .setNegativeButton("Cancel", (dialog, which) -> resultText.setVisibility(View.GONE))
+                    .show());
+        });
+    }
+
+    private void useFolder(List<File> found) {
+        resultText.setText("Copying mods...");
+        worker.execute(() -> {
+            String message;
+            try {
+                message = ModInstaller.useOnly(found, modsDir(), disabledDir());
+            } catch (Exception e) {
+                message = "Failed: " + e.getMessage();
+            }
+            ModInstaller.delete(folderStaging());
+            String shown = message;
+            runOnUiThread(() -> {
+                resultText.setText(shown);
+                showMods();
+            });
+        });
+    }
+
+    private void findMods(Uri tree, String id, int depth, List<File> found) throws IOException {
+        List<String[]> children = children(tree, id);
+        for (String[] child : children) {
+            if (child[1].equalsIgnoreCase("manifest.json")) {
+                File target = new File(folderStaging(), String.valueOf(found.size()));
+                copyDocuments(tree, id, target);
+                found.add(target);
+                return;
+            }
+        }
+        if (depth >= 5) return;
+        for (String[] child : children) {
+            if (child[2] != null && !child[1].startsWith(".")) findMods(tree, child[0], depth + 1, found);
+        }
+    }
+
+    private void copyDocuments(Uri tree, String id, File target) throws IOException {
+        if (!target.isDirectory() && !target.mkdirs()) throw new IOException("Could not create " + target.getName());
+        for (String[] child : children(tree, id)) {
+            String name = child[1];
+            if (name.equals(".") || name.equals("..") || name.contains("/")) continue;
+            File file = new File(target, name);
+            if (child[2] != null) {
+                copyDocuments(tree, child[0], file);
+                continue;
+            }
+            Uri document = DocumentsContract.buildDocumentUriUsingTree(tree, child[0]);
+            try (InputStream in = getContentResolver().openInputStream(document)) {
+                Files.copy(in, file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+    }
+
+    // each entry is the document id, the name, and "folder" for folders
+    private List<String[]> children(Uri tree, String id) throws IOException {
+        Uri list = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
+        String[] columns = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE};
+        List<String[]> found = new ArrayList<>();
+        try (Cursor cursor = getContentResolver().query(list, columns, null, null, null)) {
+            if (cursor == null) throw new IOException("Android did not list the folder");
+            while (cursor.moveToNext()) {
+                boolean folder = Document.MIME_TYPE_DIR.equals(cursor.getString(2));
+                found.add(new String[]{cursor.getString(0), cursor.getString(1), folder ? "folder" : null});
+            }
+        }
+        return found;
     }
 
     private File modsDir() {
