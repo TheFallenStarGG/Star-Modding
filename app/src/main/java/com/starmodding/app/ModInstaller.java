@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.Iterator;
@@ -96,6 +97,48 @@ final class ModInstaller {
         delete(staging);
     }
 
+    // Makes the staged folders the only mods that are on. Old mods are switched off, not removed.
+    static String useOnly(List<File> staged, File mods, File disabled) throws IOException, JSONException {
+        mods.mkdirs();
+        disabled.mkdirs();
+        for (Info old : scan(mods, true)) move(old.folder, disabled);
+        int added = 0;
+        StringBuilder problems = new StringBuilder();
+        for (File source : staged) {
+            Info fresh = read(source, true);
+            String folder = fresh.id == null ? "" : fresh.id.replaceAll("[^A-Za-z0-9._-]", "_");
+            if (folder.isEmpty() || folder.startsWith(".")) {
+                problems.append("\nSkipped ").append(fresh.name).append(": no usable UniqueID");
+                continue;
+            }
+            File destination = new File(mods, folder);
+            // keep the settings from the copy this one replaces
+            byte[] config = null;
+            for (Info old : scan(disabled, false)) {
+                if (!fresh.id.equalsIgnoreCase(old.id)) continue;
+                File file = new File(old.folder, "config.json");
+                if (file.isFile()) config = Files.readAllBytes(file.toPath());
+                delete(old.folder);
+            }
+            if (destination.exists()) {
+                problems.append("\nTwo copies of ").append(fresh.name).append(", used the last one");
+                delete(destination);
+                added--;
+            }
+            copyTree(source, destination);
+            File settings = new File(destination, "config.json");
+            if (config != null && !settings.exists()) Files.write(settings.toPath(), config);
+            added++;
+        }
+        return "Using " + added + " mod(s) from the folder" + problems;
+    }
+
+    private static void move(File folder, File parent) throws IOException {
+        File target = new File(parent, folder.getName());
+        for (int i = 2; target.exists(); i++) target = new File(parent, folder.getName() + "-" + i);
+        if (!folder.renameTo(target)) throw new IOException("Could not switch off " + folder.getName());
+    }
+
     static final class Info {
         File folder;
         String name, version, author;
@@ -109,7 +152,11 @@ final class ModInstaller {
         List<Info> found = new ArrayList<>();
         File[] folders = mods.listFiles(File::isDirectory);
         if (folders == null) return found;
-        for (File folder : folders) {
+        for (File folder : folders) found.add(read(folder, enabled));
+        return found;
+    }
+
+    private static Info read(File folder, boolean enabled) {
             Info info = new Info();
             info.folder = folder;
             info.name = folder.getName();
@@ -129,9 +176,7 @@ final class ModInstaller {
                     info.name += " (unreadable manifest)";
                 }
             }
-            found.add(info);
-        }
-        return found;
+            return info;
     }
 
     private static void requirements(JSONObject json, List<String> out) {
