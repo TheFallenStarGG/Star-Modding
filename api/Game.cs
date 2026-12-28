@@ -362,13 +362,14 @@ namespace StardewModdingAPI
                         if (old != 0) ModEvents.Shared.OnTimeChanged(old, now);
                     }
                 }
+                Stutter.Frame(ready);
                 Track(ready);
                 UpdatePeers(ready);
                 ModEvents.Shared.OnUnvalidatedUpdateTicked();
                 ModEvents.Shared.OnUpdateTicked();
                 if (Clock.Ticks % 60 == 0) ModEvents.Shared.OnOneSecondUpdateTicked();
                 Clock.Ticks++;
-                CheckSize();
+                if (Clock.Ticks % 30 == 0) CheckSize();
             }
             catch (Exception e)
             {
