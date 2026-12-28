@@ -378,10 +378,13 @@ namespace StardewModdingAPI
             return before.Contains(button) ? SButtonState.Released : SButtonState.None;
         }
 
+        private static readonly Buttons[] padButtons = (Buttons[])Enum.GetValues(typeof(Buttons));
+
         internal static void Update()
         {
             before = down;
-            down = new HashSet<SButton>(Keyboard.GetState().GetPressedKeys().Select(key => key.ToSButton()));
+            down = new HashSet<SButton>();
+            foreach (var key in Keyboard.GetState().GetPressedKeys()) down.Add(key.ToSButton());
             var mouse = ApplyTouch(Mouse.GetState());
             if (mouse.LeftButton == ButtonState.Pressed) down.Add(SButton.MouseLeft);
             if (mouse.RightButton == ButtonState.Pressed) down.Add(SButton.MouseRight);
@@ -389,7 +392,7 @@ namespace StardewModdingAPI
             if (mouse.XButton1 == ButtonState.Pressed) down.Add(SButton.MouseX1);
             if (mouse.XButton2 == ButtonState.Pressed) down.Add(SButton.MouseX2);
             var pad = GamePad.GetState(PlayerIndex.One);
-            foreach (Buttons button in Enum.GetValues(typeof(Buttons)))
+            foreach (Buttons button in padButtons)
             {
                 if (pad.IsButtonDown(button)) down.Add(button.ToSButton());
             }
