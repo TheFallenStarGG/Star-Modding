@@ -77,6 +77,46 @@ namespace StardewModdingAPI.Events
         public bool IsMultipleOf(uint number) => Ticks % number == 0;
     }
 
+    // notes what was going on whenever a frame takes far too long
+    internal static class Stutter
+    {
+        private static long last, mods, worst;
+        private static System.Reflection.MethodInfo slowest;
+        private static int young, old, lines;
+
+        internal static void Add(System.Reflection.MethodInfo handler, long ticks)
+        {
+            mods += ticks;
+            if (ticks <= worst) return;
+            worst = ticks;
+            slowest = handler;
+        }
+
+        internal static void Frame(bool playing)
+        {
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            var scale = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            var taken = (now - last) * scale;
+            var minor = GC.CollectionCount(0);
+            var major = GC.CollectionCount(1);
+            // over two seconds means the game was paused or loading, not stuttering
+            if (playing && last != 0 && taken > 50 && taken < 2000 && lines < 80)
+            {
+                lines++;
+                var owner = slowest == null ? null : Loader.OwnerOf(slowest.DeclaringType.Assembly);
+                Log.Write("Stutter " + (int)taken + " ms: memory cleanups " + (minor - young) + " small, " + (major - old)
+                    + " large; mod events " + (int)(mods * scale) + " ms"
+                    + (owner == null ? "" : ", slowest " + owner.ModManifest.Name + " " + (int)(worst * scale) + " ms"));
+            }
+            last = now;
+            young = minor;
+            old = major;
+            mods = 0;
+            worst = 0;
+            slowest = null;
+        }
+    }
+
     internal static class Clock
     {
         internal static uint Ticks;
@@ -239,19 +279,29 @@ namespace StardewModdingAPI.Events
         public event EventHandler<MouseWheelScrolledEventArgs> MouseWheelScrolled;
         public event EventHandler<UnvalidatedUpdateTickingEventArgs> UnvalidatedUpdateTicking;
         public event EventHandler<UnvalidatedUpdateTickedEventArgs> UnvalidatedUpdateTicked;
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Delegate, Delegate[]> lists =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Delegate, Delegate[]>();
+        private static readonly System.Collections.Generic.HashSet<(System.Reflection.MethodInfo, Type)> failures =
+            new System.Collections.Generic.HashSet<(System.Reflection.MethodInfo, Type)>();
+
         private static void Raise<T>(EventHandler<T> handlers, T args)
         {
             if (handlers == null) return;
-            foreach (EventHandler<T> handler in handlers.GetInvocationList())
+            // the list is only rebuilt when a mod adds or removes a handler
+            var list = lists.GetValue(handlers, key => key.GetInvocationList());
+            foreach (EventHandler<T> handler in list)
             {
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     handler(null, args);
                 }
                 catch (Exception e)
                 {
-                    Log.Once(typeof(T).Name + " failed: " + e);
+                    // describing an exception is slow, so only do it the first time
+                    if (failures.Add((handler.Method, e.GetType()))) Log.Write(typeof(T).Name + " failed: " + e);
                 }
+                Stutter.Add(handler.Method, System.Diagnostics.Stopwatch.GetTimestamp() - started);
             }
         }
 
