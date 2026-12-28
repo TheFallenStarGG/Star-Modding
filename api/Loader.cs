@@ -171,7 +171,14 @@ namespace StardewModdingAPI
                 Status("Loading " + entry.Manifest.Name + " (" + (done + 1) + " of " + order.Count + ")", done++, order.Count);
                 yield return null;
                 var started = Environment.TickCount64;
-                TryLoad(entry.Folder, entry.Manifest);
+                // on its own thread, so the game's thread stays free however long the mod takes
+                var worker = new System.Threading.Thread(() => TryLoad(entry.Folder, entry.Manifest), 8 * 1024 * 1024)
+                {
+                    IsBackground = true,
+                    Name = "mod-loading",
+                };
+                worker.Start();
+                while (!worker.Join(0)) yield return null;
                 var taken = Environment.TickCount64 - started;
                 if (taken >= 1000) Log.Write("Slow mod " + entry.Manifest.Name + ": " + taken + " ms");
             }
