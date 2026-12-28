@@ -26,9 +26,13 @@ namespace StardewModdingAPI
 
         internal static void Write(string text)
         {
+            Capture?.Add(text);
             if (lines++ >= 5000) return;
             lock (gate) File.AppendAllText(Path, text.Substring(0, Math.Min(text.Length, 900)) + "\n");
         }
+
+        // collects what one thread logs, for the Results tab and the rewrite cache
+        [ThreadStatic] internal static List<string> Capture;
 
         internal static void Once(string text)
         {
@@ -109,10 +113,88 @@ namespace StardewModdingAPI
             var loaded = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(assembly => assembly.GetName().Name == name);
             if (loaded != null) return loaded;
             var bytes = File.ReadAllBytes(file);
-            var assembly = Assembly.Load(Rewriter.Rewrite(bytes, Path.GetDirectoryName(file), Path.GetFileName(file)));
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var rewritten = Rewritten(bytes, name, file);
+            rewriteMs += clock.ElapsedMilliseconds;
+            var assembly = Assembly.Load(rewritten);
             var context = AssemblyLoadContext.GetLoadContext(assembly);
             if (context != null && contexts.Add(context)) context.ResolvingUnmanagedDll += LoadNative;
             return assembly;
+        }
+
+        [ThreadStatic] private static long rewriteMs;
+
+        private static byte[] Rewritten(byte[] bytes, string name, string file)
+        {
+            string dll = null, notes = null;
+            try
+            {
+                var cache = Path.Combine(Path.GetDirectoryName(Log.Path), "rewritten");
+                Directory.CreateDirectory(cache);
+                // a new loader or game build changes the key, so old results are never reused
+                var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))
+                    + "-" + typeof(Loader).Module.ModuleVersionId.ToString("N")
+                    + "-" + Game.Assembly.ManifestModule.ModuleVersionId.ToString("N");
+                dll = Path.Combine(cache, key + ".dll");
+                notes = Path.Combine(cache, key + ".txt");
+                if (File.Exists(dll) && File.Exists(notes))
+                {
+                    var saved = File.ReadAllLines(notes);
+                    var stored = File.ReadAllBytes(dll);
+                    if (saved[0] == "android") PcCodeView.AndroidBuilt.Add(name);
+                    foreach (var line in saved.Skip(1)) Log.Write(line);
+                    return stored;
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Once("Reading the rewrite cache failed: " + e.Message);
+            }
+
+            var outer = Log.Capture;
+            var lines = new List<string>();
+            byte[] result;
+            Log.Capture = lines;
+            try
+            {
+                result = Rewriter.Rewrite(bytes, Path.GetDirectoryName(file), Path.GetFileName(file));
+            }
+            finally
+            {
+                Log.Capture = outer;
+                outer?.AddRange(lines);
+            }
+
+            try
+            {
+                if (dll == null) return result;
+                lines.Insert(0, PcCodeView.AndroidBuilt.Contains(name) ? "android" : "pc");
+                File.WriteAllLines(notes, lines);
+                File.WriteAllBytes(dll + ".tmp", result);
+                File.Move(dll + ".tmp", dll, true);
+            }
+            catch (Exception e)
+            {
+                Log.Once("Saving the rewrite cache failed: " + e.Message);
+            }
+            return result;
+        }
+
+        private static string Results => Path.Combine(Path.GetDirectoryName(Log.Path), "results.txt");
+
+        // one line per mod: state, total ms, rewrite ms, name, notes
+        private static void Record(string state, long total, long rewrite, string name, IEnumerable<string> notes)
+        {
+            try
+            {
+                var detail = string.Join("\u001f", notes).Replace('\t', ' ').Replace('\r', ' ').Replace('\n', '\u001f');
+                if (detail.Length > 1500) detail = detail.Substring(0, 1500);
+                File.AppendAllText(Results, state + "\t" + total + "\t" + rewrite + "\t" + name + "\t" + detail + "\n");
+            }
+            catch (Exception e)
+            {
+                Log.Once("Saving load results failed: " + e.Message);
+            }
         }
 
         internal static readonly List<ModInfo> Registry = new List<ModInfo>();
@@ -128,6 +210,7 @@ namespace StardewModdingAPI
         internal static IEnumerable<object> LoadMods()
         {
             Log.Write("Loading mods");
+            File.Delete(Results);
             if (!Directory.Exists(mods)) yield break;
             var found = new List<(string Folder, Manifest Manifest)>();
             foreach (var folder in Directory.GetDirectories(mods).OrderBy(path => path))
@@ -171,8 +254,18 @@ namespace StardewModdingAPI
                 Status("Loading " + entry.Manifest.Name + " (" + (done + 1) + " of " + order.Count + ")", done++, order.Count);
                 yield return null;
                 var started = Environment.TickCount64;
+                var notes = new List<string>();
+                var loaded = false;
+                long rewriting = 0;
                 // on its own thread, so the game's thread stays free however long the mod takes
-                var worker = new System.Threading.Thread(() => TryLoad(entry.Folder, entry.Manifest), 8 * 1024 * 1024)
+                var worker = new System.Threading.Thread(() =>
+                {
+                    Log.Capture = notes;
+                    rewriteMs = 0;
+                    loaded = TryLoad(entry.Folder, entry.Manifest);
+                    rewriting = rewriteMs;
+                    Log.Capture = null;
+                }, 8 * 1024 * 1024)
                 {
                     IsBackground = true,
                     Name = "mod-loading",
@@ -181,6 +274,9 @@ namespace StardewModdingAPI
                 while (!worker.Join(0)) yield return null;
                 var taken = Environment.TickCount64 - started;
                 if (taken >= 1000) Log.Write("Slow mod " + entry.Manifest.Name + ": " + taken + " ms");
+                var troubled = notes.Any(line => line.Contains("failed") || line.Contains("switched off")
+                    || line.Contains("can't load") || line.Contains("warning:"));
+                Record(!loaded ? "failed" : troubled ? "partial" : "ok", taken, rewriting, entry.Manifest.Name, notes);
             }
 
             foreach (var pack in Registry.Where(info => info.Pack != null))
@@ -189,6 +285,10 @@ namespace StardewModdingAPI
                 Log.Write(pack.Manifest.Name + (owner == null
                     ? " will do nothing: it needs " + pack.Manifest.ContentPackFor.UniqueID
                     : " is available to " + owner.Manifest.Name));
+                Record(owner == null ? "failed" : "pack", -1, 0, pack.Manifest.Name, new[]
+                {
+                    owner == null ? "Needs " + pack.Manifest.ContentPackFor.UniqueID : "Content pack for " + owner.Manifest.Name
+                });
             }
         }
 
@@ -199,11 +299,11 @@ namespace StardewModdingAPI
             return JsonSerializer.Deserialize<ManifestData>(File.ReadAllText(file), Json.Options).ToManifest();
         }
 
-        private static void TryLoad(string folder, Manifest manifest)
+        private static bool TryLoad(string folder, Manifest manifest)
         {
             try
             {
-                Load(folder, manifest);
+                return Load(folder, manifest);
             }
             catch (ReflectionTypeLoadException e)
             {
@@ -213,14 +313,15 @@ namespace StardewModdingAPI
             {
                 Log.Write(manifest.Name + " failed: " + e);
             }
+            return false;
         }
 
-        private static void Load(string folder, Manifest manifest)
+        private static bool Load(string folder, Manifest manifest)
         {
             if (manifest.EntryDll == null)
             {
                 Log.Write(manifest.Name + " skipped: its manifest has no EntryDll or ContentPackFor");
-                return;
+                return false;
             }
             foreach (var dependency in manifest.Dependencies.Where(dependency => dependency.IsRequired && Find(dependency.UniqueID) == null))
             {
@@ -246,6 +347,7 @@ namespace StardewModdingAPI
             Registry.Add(new ModInfo(manifest, mod, null));
             mod.Entry(mod.Helper);
             Log.Write(manifest.Name + " loaded");
+            return true;
         }
     }
 
