@@ -12,6 +12,8 @@ namespace StarModding
     {
         private static string log;
         private static int logged;
+        private static StreamWriter session;
+        private static readonly HashSet<string> everything = new HashSet<string>();
         private static readonly HashSet<string> seen = new HashSet<string>();
 
         [ThreadStatic]
@@ -41,22 +43,29 @@ namespace StarModding
 
         private static void Record(object sender, FirstChanceExceptionEventArgs args)
         {
-            if (busy || logged >= 1000)
+            if (busy)
             {
                 return;
             }
             busy = true;
             try
             {
-                logged++;
-                var text = args.Exception.ToString();
-                text = text.Substring(0, Math.Min(text.Length, 1500));
+                var error = args.Exception;
+                var key = error.GetType().FullName + ": " + error.Message;
                 lock (seen)
                 {
-                    // repeats must not use up the room needed for the error that matters
-                    if (seen.Count < 50 && seen.Add(text))
+                    var time = DateTime.Now.ToString("HH:mm:ss.fff") + " ";
+                    var first = everything.Add(key);
+                    session?.WriteLine(first ? time + error + "\n" : time + "Again: " + key);
+                    if (logged < 1000)
                     {
-                        File.AppendAllText(log, text + "\n\n");
+                        logged++;
+                        var text = error.ToString();
+                        text = text.Substring(0, Math.Min(text.Length, 1500));
+                        if (seen.Count < 50 && seen.Add(text))
+                        {
+                            File.AppendAllText(log, text + "\n\n");
+                        }
                     }
                 }
             }
@@ -72,6 +81,8 @@ namespace StarModding
         public static string Start()
         {
             log = Path.Combine(Path.GetDirectoryName(typeof(Host).Assembly.Location), "exceptions.txt");
+            var errors = Path.Combine(Path.GetDirectoryName(log), "session-errors.txt");
+            session = new StreamWriter(new FileStream(errors, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
             AppDomain.CurrentDomain.FirstChanceException += Record;
             try
             {
