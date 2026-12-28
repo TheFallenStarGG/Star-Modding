@@ -143,6 +143,8 @@ namespace StardewModdingAPI
 
         internal static void Update(bool ready)
         {
+            // single player has nobody to track
+            if (Peers.Count == 0 && !(ready && Context.IsMultiplayer)) return;
             var ids = new HashSet<long>();
             if (ready && Context.IsMultiplayer)
             {
