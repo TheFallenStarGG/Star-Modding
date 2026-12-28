@@ -81,7 +81,8 @@ public class MainActivity extends Activity {
     private static final int HOME = 0;
     private static final int MODS = 1;
     private static final int KEYS = 2;
-    private static final int MORE = 3;
+    private static final int MORE = 4;
+    private static final int RESULTS = 3;
 
     private static final int ALL = 0;
     private static final int ON = 1;
@@ -90,8 +91,8 @@ public class MainActivity extends Activity {
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final List<String> packages = new ArrayList<>();
-    private final View[] pages = new View[4];
-    private final TextView[] tabs = new TextView[4];
+    private final View[] pages = new View[5];
+    private final TextView[] tabs = new TextView[5];
     private final TextView[] chips = new TextView[4];
 
     private final List<ModInstaller.Info> allMods = new ArrayList<>();
@@ -119,6 +120,7 @@ public class MainActivity extends Activity {
     private Button backupAllow;
     private Button play;
     private TextView resultText;
+    private LinearLayout results;
     private TextView crashText;
     private String game;
     private Updater updater;
@@ -153,6 +155,7 @@ public class MainActivity extends Activity {
         pages[MODS] = modsPage();
         pages[KEYS] = keysPage();
         pages[MORE] = morePage();
+        pages[RESULTS] = resultsPage();
         for (View page : pages) content.addView(page, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout root = vertical();
@@ -180,7 +183,7 @@ public class MainActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setBackgroundColor(PANEL);
         bar.setPadding(dp(8), dp(8), dp(8), dp(8));
-        String[] names = {"Home", "Mods", "Keybinds", "More"};
+        String[] names = {"Home", "Mods", "Keybinds", "Results", "More"};
         for (int i = 0; i < names.length; i++) {
             int page = i;
             tabs[i] = text(names[i], 14, MUTED);
@@ -193,6 +196,7 @@ public class MainActivity extends Activity {
     }
 
     private void showPage(int page) {
+        if (page == RESULTS) showResults();
         for (int i = 0; i < pages.length; i++) {
             boolean selected = i == page;
             pages[i].setVisibility(selected ? View.VISIBLE : View.GONE);
@@ -323,6 +327,66 @@ public class MainActivity extends Activity {
         params.topMargin = dp(8);
         page.addView(list(keyAdapter), params);
         return page;
+    }
+
+    private View resultsPage() {
+        LinearLayout column = vertical();
+        column.setPadding(dp(16), dp(12), dp(16), dp(24));
+        column.addView(title("Load results"));
+        column.addView(text("From the last time the game started. Tap a mod for details.", 12, MUTED));
+        results = vertical();
+        column.addView(results);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(column);
+        return scroll;
+    }
+
+    private void showResults() {
+        worker.execute(() -> {
+            List<String[]> rows = new ArrayList<>();
+            try {
+                File file = new File(getCodeCacheDir(), "results.txt");
+                for (String line : Files.readAllLines(file.toPath(), StandardCharsets.UTF_8)) {
+                    String[] parts = line.split("\t", 5);
+                    if (parts.length == 5) rows.add(parts);
+                }
+            } catch (IOException ignored) {
+                // no file until the game has loaded mods once
+            }
+            // problems first, then the slowest
+            rows.sort((a, b) -> {
+                int order = Integer.compare(rank(a[0]), rank(b[0]));
+                return order != 0 ? order : Long.compare(Long.parseLong(b[1]), Long.parseLong(a[1]));
+            });
+            runOnUiThread(() -> fillResults(rows));
+        });
+    }
+
+    private static int rank(String state) {
+        return state.equals("failed") ? 0 : state.equals("partial") ? 1 : 2;
+    }
+
+    private void fillResults(List<String[]> rows) {
+        results.removeAllViews();
+        if (rows.isEmpty()) results.addView(text("Nothing yet. Start the game once.", 14, MUTED), margin(12));
+        for (String[] row : rows) {
+            LinearLayout card = card(results, null);
+            ((LinearLayout.LayoutParams) card.getLayoutParams()).topMargin = dp(8);
+            card.addView(text(row[3], 16, Color.WHITE));
+            boolean failed = row[0].equals("failed");
+            boolean partial = row[0].equals("partial");
+            String status = failed ? "Failed" : partial ? "Loaded with problems"
+                    : row[0].equals("pack") ? "Content pack" : "Loaded";
+            if (!row[1].equals("-1")) {
+                status += " \u00b7 " + row[1] + " ms (rewrite " + row[2] + " ms)";
+            }
+            card.addView(text(status, 13, failed ? DANGER : partial ? GOLD : MUTED));
+            TextView detail = text(row[4].replace('\u001f', '\n'), 12, MUTED);
+            detail.setVisibility(View.GONE);
+            card.addView(detail);
+            card.setOnClickListener(v -> detail.setVisibility(
+                    detail.getVisibility() == View.GONE ? View.VISIBLE : View.GONE));
+        }
     }
 
     private View morePage() {
@@ -810,6 +874,7 @@ public class MainActivity extends Activity {
         updater.resume();
         worker.execute(this::backUp);
         showMods();
+        showResults();
         long played = getPreferences(MODE_PRIVATE).getLong("played", 0);
         StringBuilder out = new StringBuilder();
         boolean crashed = false;
